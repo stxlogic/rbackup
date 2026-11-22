@@ -60,6 +60,8 @@ function App() {
     const [tab, setTab] = useState(profile.repository ? "Overview" : "Repository");
     const mobileMenu = useRef<HTMLDialogElement>(null);
     const pageHeading = useRef<HTMLHeadingElement>(null);
+    const repositorySettings = useRef<HTMLElement>(null);
+    const repositoryName = useRef<HTMLInputElement>(null);
     const mainContent = useRef<HTMLDivElement>(null);
     const [menuOpen, setMenuOpen] = useState(false);
     useEffect(() => {
@@ -68,9 +70,16 @@ function App() {
         phone.addEventListener("change", closeOnDesktop);
         return () => phone.removeEventListener("change", closeOnDesktop);
     }, []);
-    function navigate(name: string) {
+    function navigate(name: string, focusRepositoryName = false) {
         setTab(name); setQuery(""); mobileMenu.current?.close();
         requestAnimationFrame(() => {
+            const input = focusRepositoryName ? repositoryName.current : null;
+            if (input) {
+                input.focus({ preventScroll: true });
+                input.select();
+                repositorySettings.current?.scrollIntoView({ block: "start" });
+                return;
+            }
             pageHeading.current?.focus({ preventScroll: true });
             mainContent.current?.scrollTo({ top: 0 });
         });
@@ -128,18 +137,18 @@ function App() {
     }
     function addProfile() {
         const next = blank();
-        next.name = "New profile";
+        next.name = "New repository";
         for (let number = 2; profiles.some(item => item.name === next.name); number++) {
-            next.name = `New profile ${number}`;
+            next.name = `New repository ${number}`;
         }
         save([...profiles, next]);
         reset();
         setActive(next.id);
-        navigate("Repository");
+        navigate("Repository", true);
     }
     /** Remove the schedule and stop its service before deleting the local profile. */
     async function removeProfile() {
-        if (!window.confirm("Remove this saved profile and its schedule? Repository data and password files will remain.")) return;
+        if (!window.confirm("Remove this saved repository configuration and its schedule? Repository data and password files will remain.")) return;
         setBusy("profile removal"); setNotice("");
         try {
             if (desktop) { await synchronization.current; await schedulerAction("remove", profile.id); }
@@ -263,7 +272,7 @@ function App() {
             const path = await invoke<string>("create_password_file", { profileId: profile.id, password });
             update("passwordFile", path);
             setNoticeTone("success");
-            setNotice("Password file created. This profile will use it for repository operations.");
+            setNotice("Password file created. This repository will use it for repository operations.");
         } catch (error) {
             setNotice(error instanceof Error ? error.message : String(error));
         } finally { setBusy(""); setCancelling(false); }
@@ -358,7 +367,7 @@ function App() {
     function browseMounted() {
         if (!mounted) return;
         const owner = profiles.find(item => item.repository === mounted.repository);
-        if (!owner) { setNoticeTone("error"); setNotice("Select or add the mounted repository profile before restoring its files."); return; }
+        if (!owner) { setNoticeTone("error"); setNotice("Select or add the mounted repository before restoring its files."); return; }
         if (owner.id !== active) { reset(); setActive(owner.id); }
         setSelected(mounted.snapshot); setBrowserOpen(true);
     }
@@ -399,27 +408,26 @@ function App() {
             </div><button disabled={!!busy || listing || mountBusy} className="primary" onClick={() => void refresh()}>↻ Connect / refresh</button></div>
             {!desktop && <div className="banner">Interface preview · Run the Tauri desktop app to connect to restic.</div>}
             <div className="profile-bar">
-                <label>Backup profile<select disabled={!!busy || listing || mountBusy} value={active} onChange={e => { reset(); setActive(e.target.value); }}>{profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-                <button className="primary" disabled={!!busy || listing || mountBusy} onClick={addProfile}>+ New profile</button>
-                <code>{profile.repository || "No location configured"}</code>
+                <label>Repository<select disabled={!!busy || listing || mountBusy} value={active} onChange={e => { reset(); setActive(e.target.value); }}>{profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+                <div className="repository-path"><span>Repository path</span><code>{profile.repository || "No location configured"}</code></div>
+                <button className="primary" disabled={!!busy || listing || mountBusy} onClick={addProfile}>+ New repository</button>
             </div>
             <div role="status" aria-live="polite" className={`status${busy || notice ? " visible" : ""} status-${busy ? "progress" : noticeTone}`}>{busy ? <><span className="spinner" /> {progressText}</> : notice}</div>
             {busy && busy !== "password file creation" && busy !== "profile removal" && <div className="actions cancel-actions"><button className="danger" disabled={cancelling} onClick={() => void cancelOperation()}>{cancelling ? "Cancelling…" : "Cancel operation"}</button>{cancelError && <span role="alert" className="result-error">{cancelError}</span>}</div>}
-            {tab !== "Logs" && output && <button className="open-logs" onClick={() => navigate("Logs")}>Open logs</button>}
             {scheduleSyncError && <p role="alert" className="result-error">Schedule synchronization: {scheduleSyncError}</p>}
             {mounted && <div className="mount-status"><span>Read-only mount · <code>{mounted.snapshot.slice(0, 8)}</code></span><code>{mounted.path}</code><button disabled={mountBusy || !!busy || listing} onClick={browseMounted}>Browse mounted snapshot</button><button disabled={mountBusy} onClick={() => void mountAction("stop")}>{mountBusy ? "Working…" : "Unmount"}</button></div>}
             <fieldset disabled={!!busy || listing || mountBusy} className="workspace">
                 {tab === "Overview" && <>
-                    <div className="metrics"><article><span>AVAILABLE SNAPSHOTS</span><strong>{connected ? snapshots.length : "—"}</strong><small>{connected ? "In this repository" : "Connect to load snapshots"}</small></article><article><span>LATEST BACKUP</span><strong className="date-value">{snapshots.length ? new Date([...snapshots].sort((a, b) => b.time.localeCompare(a.time))[0].time).toLocaleDateString() : "—"}</strong><small>{snapshots.length ? "Most recent snapshot" : "No snapshot loaded"}</small></article><article><span>RESTORE SIZE</span><strong>{stats ? size(stats.total_size) : "—"}</strong><small>{stats ? `${stats.total_file_count ?? 0} files (all snapshots)` : "Load statistics below"}</small></article></div>
+                    <div className="metrics"><button type="button" className="snapshot-metric" onClick={() => navigate("Snapshots")}><span>AVAILABLE SNAPSHOTS</span><strong>{connected ? snapshots.length : "—"}</strong><small>{connected ? "In this repository" : "Connect to load snapshots"}</small></button><article><span>LATEST BACKUP</span><strong className="date-value">{snapshots.length ? new Date([...snapshots].sort((a, b) => b.time.localeCompare(a.time))[0].time).toLocaleDateString() : "—"}</strong><small>{snapshots.length ? "Most recent snapshot" : "No snapshot loaded"}</small></article><article><span>RESTORE SIZE</span><strong>{stats ? size(stats.total_size) : "—"}</strong><small>{stats ? `${stats.total_file_count ?? 0} files (all snapshots)` : "Load statistics below"}</small></article></div>
                     <div className="columns"><section className="card"><div className="card-heading"><h2>Your backup workflow</h2><span className="badge">RESTIC POWERED</span></div>{[["01", "Connect a repository", "Set your storage location and unlock credentials.", "Repository"], ["02", "Create a snapshot", "Back up files with tags and exclusion patterns.", "Backup"], ["03", "Test your recovery", "Browse snapshots and restore into a new folder.", "Snapshots"]].map(([n, title, description, destination]) => <button className="workflow" key={n} onClick={() => navigate(destination)}><span className="step">{n}</span><div><strong>{title}</strong><p>{description}</p></div><span>→</span></button>)}</section><section className="card"><h2>Repository health</h2><p>Check the repository structure regularly, and run a full data check when you need deeper verification.</p><button onClick={() => void run("check")}>Run integrity check</button><button onClick={async () => { const r = await run("stats"); if (r) { try { setStats(JSON.parse(r.stdout)); } catch { setNoticeTone("error"); setNotice("Could not parse repository statistics."); } } }}>Load statistics</button><div className="tip">Keep your repository password somewhere safe. A backup is useful only if you can restore it.</div></section></div>
                 </>}
-                {tab === "Repository" && <section className="card form-card"><h2>Repository settings</h2><p>Profile settings save automatically on this device. Typed passwords stay in memory unless you explicitly create a password file.</p>{profile.repository.startsWith("sftp:") && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Profile name<input value={profile.name} onChange={e => update("name", e.target.value)} /></label><label>Repository location<input placeholder="/mnt/backups/restic or sftp:user@host:/backup" value={profile.repository} onChange={e => update("repository", e.target.value)} spellCheck={false} /></label><RcloneSetup key={`rclone:${profile.id}`} useLocation={location => update("repository", location)} /><S3Setup key={`s3:${profile.id}`} useLocation={location => update("repository", location)} /><div className="form-grid"><label>Session password<input type="password" autoComplete="off" value={password} onChange={e => { setPassword(e.target.value); setRepositoryMissing(false); setPreview(""); }} /></label><label>Password file (takes priority)<input placeholder="Created automatically, or enter an existing file" value={profile.passwordFile} onChange={e => update("passwordFile", e.target.value)} /></label></div><button disabled={!password} onClick={() => void createPasswordFile()}>Create password file</button><p>Save the session password to a private file and use it for this profile. Existing files are never overwritten.</p><p>Use an absolute local path or a restic backend URL. Remote storage credentials are inherited from the app’s environment. URLs, paths and profile settings are stored unencrypted; avoid embedding credentials in a repository URL.</p><div className="actions"><button className="primary" disabled={!profile.repository.trim() || !(password || profile.passwordFile.trim())} onClick={() => void refresh()}>{connected ? "Refresh repository" : "Connect"}</button>
+                {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2><p>Repository settings save automatically on this device. Typed passwords stay in memory unless you explicitly create a password file.</p>{profile.repository.startsWith("sftp:") && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} value={profile.name} onChange={e => update("name", e.target.value)} /></label><label>Repository location<input placeholder="/mnt/backups/restic or sftp:user@host:/backup" value={profile.repository} onChange={e => update("repository", e.target.value)} spellCheck={false} /></label><RcloneSetup key={`rclone:${profile.id}`} useLocation={location => update("repository", location)} /><S3Setup key={`s3:${profile.id}`} useLocation={location => update("repository", location)} /><div className="form-grid"><label>Session password<input type="password" autoComplete="off" value={password} onChange={e => { setPassword(e.target.value); setRepositoryMissing(false); setPreview(""); }} /></label><label>Password file (takes priority)<input placeholder="Created automatically, or enter an existing file" value={profile.passwordFile} onChange={e => update("passwordFile", e.target.value)} /></label></div><button disabled={!password} onClick={() => void createPasswordFile()}>Create password file</button><p>Save the session password to a private file and use it for this repository. Existing files are never overwritten.</p><p>Use an absolute local path or a restic backend URL. Remote storage credentials are inherited from the app’s environment. URLs, paths and repository settings are stored unencrypted; avoid embedding credentials in a repository URL.</p><div className="actions"><button className="primary" disabled={!profile.repository.trim() || !(password || profile.passwordFile.trim())} onClick={() => void refresh()}>{connected ? "Refresh repository" : "Connect"}</button>
                     {repositoryMissing && <button onClick={async () => {
                         if (!window.confirm(`Initialize a new encrypted repository at ${profile.repository}? Keep a safe copy of your password.`)) return;
                         setRepositoryMissing(false);
                         if (await run("init")) await refresh();
                     }}>Initialize new repository</button>}
-                    <button onClick={() => { setPassword(""); setRepositoryMissing(false); }}>Clear session password</button>{profiles.length > 1 && <button className="danger" onClick={() => void removeProfile()}>Remove profile</button>}</div></section>}
+                    <button onClick={() => { setPassword(""); setRepositoryMissing(false); }}>Clear session password</button>{profiles.length > 1 && <button className="danger" onClick={() => void removeProfile()}>Remove repository</button>}</div></section>}
                 {tab === "Backup" && <section className="card form-card"><h2>Create a backup</h2><label>Source paths · one absolute path per line<textarea rows={5} placeholder={"/home/you/Documents\n/home/you/Pictures"} value={profile.sources} onChange={e => update("sources", e.target.value)} /></label><div className="form-grid"><label>Exclude patterns · one per line<textarea rows={4} placeholder={"*.tmp\n**/node_modules"} value={profile.excludes} onChange={e => update("excludes", e.target.value)} /></label><label>Tags · one per line<textarea rows={4} placeholder={"documents\nmanual"} value={profile.tags} onChange={e => update("tags", e.target.value)} /></label></div><label className="checkbox"><input type="checkbox" role="switch" checked={dryRun} onChange={e => setDryRun(e.target.checked)} /> Dry run · preview without creating a snapshot</label><div className="actions"><button className="primary" onClick={() => void run("backup", { dryRun })}>{dryRun ? "Preview backup" : "Back up now"} ↑</button></div><p>Sources must exist on this computer. Snapshots reload automatically after a backup.</p></section>}
                 {tab === "Snapshots" && <section className="card">
                     <div className="card-heading">

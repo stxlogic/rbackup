@@ -82,7 +82,7 @@ export default function SchedulePanel({ profile, busy, beforeSave, showLogs, ope
     if (showLogs) return <section className="card output-card">
         <h2>Scheduled-run output</h2>
         {error && <p role="alert" className="result-error">{error}</p>}
-        <OperationOutput output={status?.logs ?? ""} empty={status?.reason || "Scheduled backup output for this profile will appear here."} />
+        <OperationOutput output={status?.logs ?? ""} empty={status?.reason || "Scheduled backup output for this repository will appear here."} />
     </section>;
     const tone = run?.state === "success" ? "success" : run?.state === "failed" ? "error" : run?.state === "running" || run?.state === "waiting" ? "progress" : "warning";
     return <section className="card form-card schedule-card" aria-labelledby="schedule-heading">

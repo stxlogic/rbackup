@@ -141,7 +141,7 @@ Restic behavior follows the [official manual](https://restic.readthedocs.io/en/s
 
 A fresh install starts with one blank repository profile. No personal jobs, paths, exclusions, credentials, or schedules are bundled. Configure your repository and credentials before connecting. Existing saved profiles remain available on upgrades; installing a new package does not clear existing webview storage.
 
-Click **+ New profile** beside **Backup profile** to add another job. The app selects the new profile and opens **Repository** for setup. Each profile has its own sources, exclusions, and optional schedule. Select the profile before editing **Backup → Backup schedule**.
+Click **+ New repository** beside the **Repository** selector to add another job. The app selects the new profile and opens **Repository** for setup. Each profile has its own sources, exclusions, and optional schedule. Select the profile before editing **Backup → Backup schedule**.
 
 Run profile persistence and clean-start checks with `node tests/profiles.test.ts` (Node.js 22.18+ or 24+).
 

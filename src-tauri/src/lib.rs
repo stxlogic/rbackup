@@ -161,6 +161,40 @@ async fn create_password_file(
     .map_err(|e| e.to_string())?
 }
 
+/// Pick a local repository directory without granting webview filesystem permissions.
+#[tauri::command]
+async fn browse_repository(window: tauri::Window) -> Result<Option<String>, String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+
+        tauri::async_runtime::spawn_blocking(move || {
+            window
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .set_title("Choose a repository folder")
+                .blocking_pick_folder()
+                .map(|folder| {
+                    folder
+                        .into_path()
+                        .map_err(|error| error.to_string())?
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| "The selected folder path is not valid UTF-8.".to_string())
+                })
+                .transpose()
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = window;
+        Err("Browsing for a repository folder requires the desktop app.".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Initialize Tauri, register the opener plugin and run_restic command, then enter the application event loop. Panics if the Tauri application cannot run.
 pub fn run() {
@@ -168,7 +202,9 @@ pub fn run() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let builder = builder.manage(mount::MountState::default());
     #[cfg(desktop)]
-    let builder = builder.setup(window_state::setup);
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .setup(window_state::setup);
     builder
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -176,6 +212,7 @@ pub fn run() {
             snapshot_mount_entries,
             run_restic,
             create_password_file,
+            browse_repository,
             cancel_restic,
             scheduler_action
         ])

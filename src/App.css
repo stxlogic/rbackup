@@ -264,3 +264,12 @@ button:not(.workflow):not(.tree-name) { white-space: nowrap; }
   .checkbox input[role="switch"]::before { background: CanvasText; }
   .checkbox input[role="switch"]:checked::before { background: HighlightText; }
 }
+
+
+.repository-location {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  margin: 18px 0;
+}
+.repository-location > label { flex: 1; min-width: 0; }

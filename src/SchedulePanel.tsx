@@ -16,7 +16,10 @@ export default function SchedulePanel({ profile, busy, beforeSave, showLogs, ope
     const revision = useRef(0);
     const [cancelling, setCancelling] = useState(false);
     const [error, setError] = useState("");
+    const [showPasswordWarning, setShowPasswordWarning] = useState(false);
     const desktop = isTauri();
+    const missingPasswordFile = !profile.passwordFile.trim();
+    const passwordWarningVisible = showPasswordWarning && missingPasswordFile;
 
     useEffect(() => {
         if (!desktop) return;
@@ -70,6 +73,14 @@ export default function SchedulePanel({ profile, busy, beforeSave, showLogs, ope
             }
         });
     }
+    function toggleSchedule(enabled: boolean) {
+        if (enabled && missingPasswordFile) {
+            setShowPasswordWarning(true);
+            return;
+        }
+        setShowPasswordWarning(false);
+        save({ ...schedule, enabled });
+    }
     async function cancel() {
         setCancelling(true); setError("");
         try {
@@ -91,7 +102,8 @@ export default function SchedulePanel({ profile, busy, beforeSave, showLogs, ope
         {!desktop && <p className="banner">Open the rbackup desktop app to configure schedules.</p>}
         {status && !status.available && <div className="banner">The system scheduler is unavailable. Manual backups remain available.<p>{status.reason}</p></div>}
         <fieldset className="workspace" disabled={!loaded || !status?.available || busy || cancelling}>
-            <label className="checkbox"><input type="checkbox" role="switch" checked={schedule.enabled} disabled={!schedule.enabled && schedule.frequency === "weekly" && !schedule.weekdays.length} onChange={e => save({ ...schedule, enabled: e.target.checked })} />Enable scheduled backups</label>
+            <label className="checkbox"><input type="checkbox" role="switch" checked={schedule.enabled} aria-describedby={passwordWarningVisible ? "schedule-password-hint" : undefined} disabled={!schedule.enabled && schedule.frequency === "weekly" && !schedule.weekdays.length} onChange={e => toggleSchedule(e.target.checked)} />Enable scheduled backups</label>
+            {passwordWarningVisible && <p id="schedule-password-hint" className="banner" role="alert">Scheduled backups need a password file. Open <strong>Repository</strong> to create one or enter the path to an existing file.</p>}
             <div className="form-grid"><label>Frequency<select value={schedule.frequency} onChange={e => save({ ...schedule, frequency: e.target.value as Schedule["frequency"], weekdays: schedule.weekdays.length ? schedule.weekdays : [0] })}><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label><label>Local time<input type="time" required value={timeDraft ?? schedule.time}
                 onChange={e => setTimeDraft(e.target.value)}
                 onBlur={e => {
@@ -100,7 +112,7 @@ export default function SchedulePanel({ profile, busy, beforeSave, showLogs, ope
                 }}
                 onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} /></label></div>
             {schedule.frequency === "weekly" && <fieldset className="weekday-picker"><legend>Days of the week</legend>{["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((day, index) => <label className="checkbox" key={day}><input type="checkbox" checked={schedule.weekdays.includes(index)} disabled={schedule.weekdays.length === 1 && schedule.weekdays.includes(index)} onChange={e => save({ ...schedule, weekdays: e.target.checked ? [...schedule.weekdays, index] : schedule.weekdays.filter(d => d !== index) })} />{day}</label>)}</fieldset>}
-            <p>Changes save automatically. Scheduled backups require a saved password file.</p>
+            <p>Changes save automatically.</p>
         </fieldset>
         <dl className="schedule-details"><div><dt>Next run</dt><dd>{saving ? "Updating…" : status?.schedule.enabled === false ? "Disabled" : status?.nextRun || "Not scheduled"}</dd></div><div><dt>Current state</dt><dd className={status?.active ? "result-progress" : undefined}>{status?.active ? run?.state === "waiting" ? "Waiting for another operation" : "Running / stopping" : "Idle"}</dd></div><div><dt>Last result</dt><dd>{run ? <span className={`result-${tone}`}>{run.state} · {new Date((run.finished ?? run.started) * 1000).toLocaleString()}{run.code !== null ? ` · Exit ${run.code}` : ""}</span> : "No scheduled backup yet"}</dd></div></dl>
         {run && <p>{run.message}</p>}

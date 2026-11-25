@@ -266,6 +266,8 @@ button:not(.workflow):not(.tree-name) { white-space: nowrap; }
 }
 
 
+.repository-type { width: fit-content; max-width: 100%; }
+
 .repository-location {
   display: flex;
   align-items: end;

@@ -6,8 +6,7 @@ export default function RcloneSetup({ useLocation }: { useLocation: (location: s
   const [path, setPath] = useState("");
   const location = rcloneRepository(remote, path);
 
-  return <details>
-    <summary>Set up an rclone repository</summary>
+  return <div>
     <p>Install rclone on PATH and configure a named remote with <code>rclone config</code>. Run <code>rclone listremotes</code> to find its name. Scheduled backups need access to the same rclone executable and configuration.</p>
     <form onSubmit={event => {
       event.preventDefault();
@@ -21,5 +20,5 @@ export default function RcloneSetup({ useLocation }: { useLocation: (location: s
       {remote.trim() && !location && <p className="result-error">Enter a named remote using letters, numbers, spaces, dots, underscores, or hyphens. Start with a letter, number, or underscore.</p>}
       <button type="submit" disabled={!location}>Use rclone location</button>
     </form>
-  </details>;
+  </div>;
 }

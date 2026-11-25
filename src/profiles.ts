@@ -23,6 +23,24 @@ export function loadProfiles(storage: Storage): Profile[] {
   return saved as Profile[];
 }
 
+/** Build a Restic SFTP URL. An extra slash preserves an absolute remote path. */
+export function sftpRepository(host: string, username: string, port: string, path: string): string {
+  const server = host.trim();
+  const user = username.trim();
+  const sshPort = port.trim();
+  if (!/^(?:[a-z0-9_][a-z0-9_.-]*|\[[a-f0-9:.]+\])$/i.test(server) || !path.trim()) return "";
+  if (sshPort && (!/^\d{1,5}$/.test(sshPort) || Number(sshPort) < 1 || Number(sshPort) > 65535)) return "";
+
+  try {
+    const url = new URL(`sftp://${server}${sshPort ? `:${Number(sshPort)}` : ""}`);
+    const login = user ? `${encodeURIComponent(user)}@` : "";
+    const remotePath = path.split("/").map(encodeURIComponent).join("/");
+    return `sftp://${login}${url.host}/${remotePath}`;
+  } catch {
+    return "";
+  }
+}
+
 /** Build a Restic location for an externally configured rclone remote. */
 export function rcloneRepository(remote: string, path: string): string {
   const name = remote.trim();

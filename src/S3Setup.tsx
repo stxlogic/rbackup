@@ -7,8 +7,7 @@ export default function S3Setup({ useLocation }: { useLocation: (location: strin
   const [prefix, setPrefix] = useState("");
   const location = s3Repository(endpoint, bucket, prefix);
 
-  return <details>
-    <summary>Set up an S3 repository</summary>
+  return <div>
     <p>Use the service endpoint for AWS S3 or an S3-compatible provider. Configure AWS-compatible credentials in the environment used by rbackup and any scheduled jobs.</p>
     <form onSubmit={event => {
       event.preventDefault();
@@ -23,5 +22,5 @@ export default function S3Setup({ useLocation }: { useLocation: (location: strin
       {endpoint.trim() && bucket.trim() && !location && <p className="result-error">Enter an HTTP or HTTPS service endpoint, a valid bucket name, and a prefix without dot segments. Put the bucket and prefix in their own fields.</p>}
       <button type="submit" disabled={!location}>Use S3 location</button>
     </form>
-  </details>;
+  </div>;
 }

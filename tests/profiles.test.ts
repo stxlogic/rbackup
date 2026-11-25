@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { loadProfiles, rcloneRepository, s3Repository, type Profile } from "../src/profiles.ts";
+import { loadProfiles, rcloneRepository, s3Repository, sftpRepository, type Profile } from "../src/profiles.ts";
 
 const data = new Map<string, string>();
 const storage = { getItem: (key: string) => data.get(key) ?? null };
@@ -29,4 +29,8 @@ for (const endpoint of ["https://user:secret@example.test", "https://example.tes
 }
 assert.equal(s3Repository("https://example.test", "bad/bucket", ""), "");
 assert.equal(s3Repository("https://example.test", "my-backups", "folder/../other"), "");
+assert.equal(sftpRepository("backup-host", "", "", "backups/restic"), "sftp://backup-host/backups/restic");
+assert.equal(sftpRepository("[::1]", "user@domain", "2222", "/Backup #1"), "sftp://user%40domain@[::1]:2222//Backup%20%231");
+assert.equal(sftpRepository("host", "user", "65536", "/backup"), "");
+assert.equal(sftpRepository("user@host", "", "", "/backup"), "");
 console.log("Clean-start, saved-profile, and repository location checks passed.");

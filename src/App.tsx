@@ -6,11 +6,28 @@ import SnapshotBrowser, { type Entry, type Snapshot } from "./SnapshotBrowser";
 import SchedulePanel from "./SchedulePanel";
 import OperationOutput from "./OperationOutput";
 import RcloneSetup from "./RcloneSetup";
+import SftpSetup from "./SftpSetup";
 import S3Setup from "./S3Setup";
 import { schedulerAction } from "./scheduler";
 
 type MountedSnapshot = { snapshot: string; path: string; repository: string };
 type Result = { stdout: string; stderr: string; code: number; interruptedMaintenance?: string };
+const repositoryTypes = {
+    local: "Local",
+    sftp: "SFTP",
+    s3: "S3",
+    rclone: "rclone",
+    other: "Other backend",
+} as const;
+type RepositoryType = keyof typeof repositoryTypes;
+
+function getRepositoryType(location: string): RepositoryType {
+    const backend = /^([a-z][a-z0-9+.-]+):/.exec(location.trim())?.[1];
+    if (!backend || backend === "local") return "local";
+    if (backend === "sftp" || backend === "s3" || backend === "rclone") return backend;
+    return "other";
+}
+
 /** Create a new repository profile with a random UUID and empty connection and backup settings. */
 const blank = (): Profile => ({ id: crypto.randomUUID(), name: "My repository", repository: "", passwordFile: "", sources: "", excludes: "", tags: "" });
 /** Load saved profiles. Return a blank profile if none exist or storage, JSON parsing, or validation fails. */
@@ -86,6 +103,10 @@ function App() {
     }
     const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
     const [connected, setConnected] = useState(false);
+    const [selectedRepositoryType, setSelectedRepositoryType] = useState<RepositoryType>();
+    const savedRepositoryType = getRepositoryType(profile.repository);
+    const repositoryType = selectedRepositoryType ?? savedRepositoryType;
+    const locationMatchesType = repositoryType === savedRepositoryType;
     const [repositoryMissing, setRepositoryMissing] = useState(false);
     const [selected, setSelected] = useState("");
     const [browserOpen, setBrowserOpen] = useState(false);
@@ -160,16 +181,24 @@ function App() {
     /** Update profile state and persist the supplied profiles in local storage. Storage errors propagate to the caller. */
     function save(next: Profile[]) { setProfiles(next); localStorage.setItem("restic-profiles", JSON.stringify(next)); }
     /** Clear the session password, loaded repository data, connection status, retention preview, output, and notice when switching profiles. Activity history remains session-wide. */
-    function reset() { setRepositoryMissing(false); setPassword(""); setSnapshots([]); setSelected(""); setBrowserOpen(false); setConnected(false); setPreview(""); setConfirmation(""); setStats(null); setOutput(""); setNotice(""); }
+    function reset() { setSelectedRepositoryType(undefined); setRepositoryMissing(false); setPassword(""); setSnapshots([]); setSelected(""); setBrowserOpen(false); setConnected(false); setPreview(""); setConfirmation(""); setStats(null); setOutput(""); setNotice(""); }
     /** Persist one field of the active profile. Repository or password-file changes invalidate loaded connection data and retention previews. */
     async function browseRepository() {
         try {
             const folder = await invoke<string | null>("browse_repository");
-            if (folder !== null && folder !== profile.repository) update("repository", folder);
+            if (folder !== null) {
+                setSelectedRepositoryType(undefined);
+                if (folder !== profile.repository) update("repository", folder);
+            }
         } catch (error) {
             setNoticeTone("error");
             setNotice(`Could not browse for a repository folder: ${String(error)}`);
         }
+    }
+
+    function updateRepositoryLocation(location: string) {
+        if (getRepositoryType(location) !== "local") setSelectedRepositoryType(undefined);
+        update("repository", location);
     }
 
     function update<K extends keyof Profile>(key: K, value: Profile[K]) { save(profiles.map(p => p.id === active ? { ...p, [key]: value } : p)); if (key === "repository" || key === "passwordFile") { setRepositoryMissing(false); setConnected(false); setSnapshots([]); setSelected(""); setBrowserOpen(false); setStats(null); setPreview(""); } }
@@ -431,11 +460,22 @@ function App() {
                     <div className="metrics"><button type="button" className="snapshot-metric" onClick={() => navigate("Snapshots")}><span>AVAILABLE SNAPSHOTS</span><strong>{connected ? snapshots.length : "—"}</strong><small>{connected ? "In this repository" : "Connect to load snapshots"}</small></button><article><span>LATEST BACKUP</span><strong className="date-value">{snapshots.length ? new Date([...snapshots].sort((a, b) => b.time.localeCompare(a.time))[0].time).toLocaleDateString() : "—"}</strong><small>{snapshots.length ? "Most recent snapshot" : "No snapshot loaded"}</small></article><article><span>RESTORE SIZE</span><strong>{stats ? size(stats.total_size) : "—"}</strong><small>{stats ? `${stats.total_file_count ?? 0} files (all snapshots)` : "Load statistics below"}</small></article></div>
                     <div className="columns"><section className="card"><div className="card-heading"><h2>Your backup workflow</h2><span className="badge">RESTIC POWERED</span></div>{[["01", "Connect a repository", "Set your storage location and unlock credentials.", "Repository"], ["02", "Create a snapshot", "Back up files with tags and exclusion patterns.", "Backup"], ["03", "Test your recovery", "Browse snapshots and restore into a new folder.", "Snapshots"]].map(([n, title, description, destination]) => <button className="workflow" key={n} onClick={() => navigate(destination)}><span className="step">{n}</span><div><strong>{title}</strong><p>{description}</p></div><span>→</span></button>)}</section><section className="card"><h2>Repository health</h2><p>Check the repository structure regularly, and run a full data check when you need deeper verification.</p><button onClick={() => void run("check")}>Run integrity check</button><button onClick={async () => { const r = await run("stats"); if (r) { try { setStats(JSON.parse(r.stdout)); } catch { setNoticeTone("error"); setNotice("Could not parse repository statistics."); } } }}>Load statistics</button><div className="tip">Keep your repository password somewhere safe. A backup is useful only if you can restore it.</div></section></div>
                 </>}
-                {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2><p>Repository settings save automatically on this device. Typed passwords stay in memory unless you explicitly create a password file.</p>{profile.repository.startsWith("sftp:") && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} value={profile.name} onChange={e => update("name", e.target.value)} /></label><div className="repository-location">
-                    <label>Repository location<input placeholder="/mnt/backups/restic or sftp:user@host:/backup" value={profile.repository} onChange={e => update("repository", e.target.value)} spellCheck={false} /></label>
-                    {desktop && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && <button type="button" aria-label="Browse for a repository folder" onClick={() => void browseRepository()}>Browse…</button>}
-                </div><RcloneSetup key={`rclone:${profile.id}`} useLocation={location => update("repository", location)} /><S3Setup key={`s3:${profile.id}`} useLocation={location => update("repository", location)} /><div className="form-grid"><label>Session password<input type="password" autoComplete="off" value={password} onChange={e => { setPassword(e.target.value); setRepositoryMissing(false); setPreview(""); }} /></label><label>Password file (takes priority)<input placeholder="Created automatically, or enter an existing file" value={profile.passwordFile} onChange={e => update("passwordFile", e.target.value)} /></label></div><button disabled={!password} onClick={() => void createPasswordFile()}>Create password file</button><p>Save the session password to a private file and use it for this repository. Existing files are never overwritten.</p><p>Use an absolute local path or a restic backend URL. Remote storage credentials are inherited from the app’s environment. URLs, paths and repository settings are stored unencrypted; avoid embedding credentials in a repository URL.</p><div className="actions"><button className="primary" disabled={!profile.repository.trim() || !(password || profile.passwordFile.trim())} onClick={() => void refresh()}>{connected ? "Refresh repository" : "Connect"}</button>
-                    {repositoryMissing && <button onClick={async () => {
+                {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2><p>Repository settings save automatically on this device. Typed passwords stay in memory unless you explicitly create a password file.</p>{repositoryType === "sftp" && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} value={profile.name} onChange={e => update("name", e.target.value)} /></label>
+                <label className="repository-type">Repository type
+                    <select value={repositoryType} onChange={e => setSelectedRepositoryType(e.target.value as RepositoryType)}>
+                        {Object.entries(repositoryTypes).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
+                    </select>
+                </label>
+                {repositoryType === "sftp" && <SftpSetup key={profile.id} useLocation={updateRepositoryLocation} />}
+                {repositoryType === "rclone" && <RcloneSetup key={profile.id} useLocation={updateRepositoryLocation} />}
+                {repositoryType === "s3" && <S3Setup key={profile.id} useLocation={updateRepositoryLocation} />}
+                <div className="repository-location">
+                    <label>Repository location<input placeholder={repositoryType === "local" ? "/mnt/backups/restic" : "Enter a restic backend URL"} value={profile.repository} onChange={e => updateRepositoryLocation(e.target.value)} spellCheck={false} /></label>
+                    {desktop && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && <button type="button" aria-label="Browse for a repository folder" onClick={() => void browseRepository()}>Browse</button>}
+                </div>
+                {!!profile.repository.trim() && !locationMatchesType && <p>Enter a repository location that matches the selected type.</p>}
+                <div className="form-grid"><label>Session password<input type="password" autoComplete="off" value={password} onChange={e => { setPassword(e.target.value); setRepositoryMissing(false); setPreview(""); }} /></label><label>Password file (takes priority)<input placeholder="Created automatically, or enter an existing file" value={profile.passwordFile} onChange={e => update("passwordFile", e.target.value)} /></label></div><button disabled={!password} onClick={() => void createPasswordFile()}>Create password file</button><p>Save the session password to a private file and use it for this repository. Existing files are never overwritten.</p><p>Use an absolute local path or a restic backend URL. Remote storage credentials are inherited from the app’s environment. URLs, paths and repository settings are stored unencrypted; avoid embedding credentials in a repository URL.</p><div className="actions"><button className="primary" disabled={!locationMatchesType || !profile.repository.trim() || !(password || profile.passwordFile.trim())} onClick={() => void refresh()}>{connected ? "Refresh repository" : "Connect"}</button>
+                    {repositoryMissing && locationMatchesType && <button onClick={async () => {
                         if (!window.confirm(`Initialize a new encrypted repository at ${profile.repository}? Keep a safe copy of your password.`)) return;
                         setRepositoryMissing(false);
                         if (await run("init")) await refresh();

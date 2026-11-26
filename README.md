@@ -57,7 +57,7 @@ npm run tauri -- build --bundles nsis,msi
 
 The setup executable is under `src-tauri/target/release/bundle/nsis/`, the MSI is under `src-tauri/target/release/bundle/msi/`, and the application executable is `src-tauri/target/release/rbackup.exe`. Building MSI packages also requires the Windows VBScript optional feature. For an executable without an installer, use `npm run tauri -- build --no-bundle`.
 
-Install restic separately and make `restic.exe` available on PATH on the destination computer. Windows supports manual and scheduled backups. Create or select a password file for scheduling. Manual operations can also use a session password.
+Install restic separately and make `restic.exe` available on PATH on the destination computer. Windows supports manual and scheduled backups. Test the repository connection before enabling scheduling so rbackup can use the verified credential.
 
 Linux builds do not produce Windows installers by default. MSI requires Windows; cross-compiling an NSIS installer requires additional tooling described in the [Tauri Windows installer guide](https://v2.tauri.app/distribute/windows-installer/).
 
@@ -87,18 +87,18 @@ Push a version tag such as `rbackup-0.1.2` or `v0.1.2` that matches the version 
 
 The header stays visible while the workspace below it scrolls. Tab to **Workspace content** to scroll with the keyboard.
 
-1. Open **Repository**, enter the repository location, and supply a session password or an absolute password-file path. Select **Connect**. If restic reports that the location has no repository, **Initialize new repository** becomes available. This detection requires restic 0.17.0 or newer.
+1. Open **Repository**, enter the location and its repository password if it has one, then select **Connect repository**. When Restic confirms the repository is missing, the app asks whether to create it.
 2. Open **Backup**, enter absolute source paths (one per line), optional excludes and tags. Preview with dry run, then uncheck dry run to create a snapshot.
 3. Refresh, open **Snapshots**, and choose **Browse / restore**. Use the dedicated snapshot browser to restore an individual file, a folder, or the entire snapshot into a new or empty absolute destination directory. Restored content is verified; existing files are never overwritten.
 4. Open **Maintenance** to check metadata or read all stored data. Preview retention before typing `FORGET` to apply. Prune separately to reclaim unreferenced storage.
 
-Profile names, repository locations, source paths, exclusions, tags and password-file paths save automatically in the desktop webview's local storage. Password text stays in React/process memory unless you explicitly use **Create password file**; it is never written to profile storage or command-line arguments. Clearing it removes it from UI state; memory is not explicitly zeroized. Keep an independent copy of your password: losing it prevents recovery.
+Profile settings save automatically. After a successful connection test, rbackup saves a supplied password in private local storage for later operations and schedules. Password text stays out of profile data and command-line arguments. Keep an independent copy of your password.
 
-The app remembers the last selected repository and reconnects on startup and when you switch profiles using the selected profile’s saved password file, loading its snapshots. Without a password file, it opens Repository settings so you can enter your session password and connect. Connection failures appear in the status message and can be retried with **Connect / refresh**.
+The app remembers the last selected repository and reconnects on startup or profile switch using its verified credential. Without one, open Repository settings and select **Connect repository**. No-password repositories require a Restic version that supports `--insecure-no-password`. Anyone with access to their storage can read their contents.
 
 Remote backend support uses restic repository URLs and credentials inherited from the environment launching the desktop app. No provider-specific credential manager is included. Avoid credentials in URLs because profile metadata is stored unencrypted.
 
-For AWS S3 or compatible storage, select **S3** under **Repository type** and enter the service endpoint, bucket, and optional repository prefix. Select **Use S3 location**, then **Connect**. Configure provider credentials for the desktop process and the scheduled account, for example through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with `AWS_SESSION_TOKEN` for temporary credentials. Set `AWS_DEFAULT_REGION` in those environments when the provider requires a region override.
+For AWS S3 or compatible storage, select **S3** under **Repository type** and enter the service endpoint, bucket, and optional repository prefix. Select **Use S3 location**, then **Connect repository**. Configure provider credentials for the desktop process and the scheduled account, for example through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with `AWS_SESSION_TOKEN` for temporary credentials. Set `AWS_DEFAULT_REGION` in those environments when the provider requires a region override.
 
 SFTP connections use non-interactive SSH batch mode with strict host-key verification. Set up an SSH key or agent and verify the server's host key outside the app first; missing authentication or unknown/changed host keys fail in the app instead of asking for passwords or host approval. An encrypted SSH key must already be unlocked through an agent. The restic repository password and password file are separate from SSH authentication. These rules apply to stale-lock cleanup, manual backups, automatic maintenance and scheduled backups. On Windows, restic is launched without a console window; native Windows verification is still required for SSH subprocess behavior.
 
@@ -159,9 +159,9 @@ Open [the static developer reference](docs/index.html) directly in a browser for
 
 Before each operation on an existing repository, the app runs `restic unlock` with the same repository and credentials. Restic decides which locks are stale; the app never uses `--remove-all` or bypasses repository locking. Initialization and version checks skip cleanup. Cleanup also runs before backup and retention previews, so a preview can remove stale lock files while leaving backup data unchanged. If cleanup fails, the requested operation is cancelled and the error appears in the status message. Cleanup runs when you use a repository, rather than on a background timer.
 
-## Create a password file
+## Saved repository credentials
 
-In **Repository**, enter the **Session password**, then click **Create password file**. The app saves the path to a new file in the profile. On Windows, it creates `%LOCALAPPDATA%\tauri-backup-manager\passwords\<profile-id>.password` with an access control list restricted to the current Windows user. On Linux and macOS, it creates `~/.local/share/tauri-backup-manager/passwords/<profile-id>.password` with owner-only permissions (0600) in an owner-only directory (0700). You can also enter an existing password file manually. Empty passwords and passwords containing line breaks are rejected. The password is saved exactly as entered, including spaces. The profile is updated to reference this path, so subsequent repository commands use it. The file contains the plaintext repository password and is protected by filesystem permissions.
+rbackup stores verified passwords in the current account’s private application directory using owner-only permissions on Linux and macOS and an account-restricted ACL on Windows. Existing profiles with a password-file path continue to use it until a replacement password is verified and saved.
 
 
 ## Cancel long operations
@@ -170,7 +170,7 @@ While restic is running, **Cancel operation** appears below the status banner. O
 
 ## Scheduled backups (Linux)
 
-1. Configure the repository, sources, exclusions, and tags. Set an existing readable **Password file**, or use **Create password file**. Session-only passwords cannot authenticate unattended backups.
+1. Configure the repository, sources, exclusions, and tags. Use **Connect repository** in Repository settings before enabling the schedule.
 2. Open **Backup → Backup schedule**, select daily or weekly, choose a local time and weekdays, then turn on **Enable scheduled backups**. Schedule settings save automatically. Turning the switch off keeps your frequency, time, and weekdays for the next time you enable it. Every profile defaults to daily 3:00 AM **disabled**. No legacy schedule is activated automatically.
 3. The panel shows the next timer occurrence, active/waiting state, last result, and the last 100 journal lines (up to 64,000 characters). **Cancel scheduled backup** stops running or queued work. Closing the app does not cancel a scheduled service.
 
@@ -180,7 +180,7 @@ Schedule metadata and the backup settings snapshot live in `~/.local/share/tauri
 
 Timers and services are named `tauri-backup-manager-<profile-id>.timer` and `.service` under `$XDG_CONFIG_HOME/systemd/user` (default `~/.config/systemd/user`). Saving validates the calendar with `systemd-analyze`, captures the absolute restic executable path, and installs/enables the timer. The service launches the app executable with `--scheduled-backup <profile-id>` before any GUI initialization. AppImages use the original AppImage path. Keep that executable installed at its saved location; after moving or deleting an app/build or restic installation, save schedules again. Development-build timers depend on the development executable continuing to exist.
 
-Saved profile edits synchronize to the scheduled configuration after a short debounce; invalid backup settings disable the timer. The currently running backup uses its loaded settings; later runs use the updated profile. Disabling or removing a schedule stops its timer and service first. Removing a profile preserves repository data and password files. Installation errors restore previous configuration where possible and report recovery errors explicitly.
+Saved profile edits synchronize to the scheduled configuration after a short debounce; invalid backup settings disable the timer. The currently running backup uses its loaded settings; later runs use the updated profile. Disabling or removing a schedule stops its timer and service first. Removing a profile deletes its rbackup-managed password file when no other profile uses it. Repository data and external password files are preserved. Installation errors restore previous configuration where possible and report recovery errors explicitly.
 
 Scheduled remote backups inherit the **systemd user manager environment**, which may differ from the desktop app or terminal environment. SSH agents, remote provider credentials, and mount availability must work in that session. Missing mounts, unreadable password files, and external active repository locks cause a visible failure; no force-unlock is used. Scheduled cancellation uses SIGINT with a ten-second grace period before forced termination, and service shutdown has a fifteen-second limit. Completed changes are not rolled back.
 
@@ -207,7 +207,7 @@ The normal headless tests use temporary homes and repositories, cover password-f
 
 ## Scheduled backups on Windows
 
-In **Repository**, create a password file or enter its absolute path. In **Backup → Backup schedule**, choose a daily or weekly local time and enable the schedule. Changes save automatically. Windows Task Scheduler runs the headless backup using your account while you're signed in, including when the app is closed or the workstation is locked. Windows can start missed runs when the task becomes available. The task runs without elevation, allows battery power, and uses the credentials and drives available to that Windows session. See [Windows Task Scheduler settings](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset).
+In **Repository**, test the repository connection. In **Backup → Backup schedule**, choose a daily or weekly local time and enable the schedule. Changes save automatically. Windows Task Scheduler runs the headless backup using your account while you're signed in, including when the app is closed or the workstation is locked. Windows can start missed runs when the task becomes available. The task runs without elevation, allows battery power, and uses the credentials and drives available to that Windows session. See [Windows Task Scheduler settings](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset).
 
 The app shows the next run, active state, last result, and recent output from the latest run. **Cancel scheduled backup** requests cancellation through the app so the headless runner can stop its restic child. Profile changes update future runs. Invalid settings disable the task, and removing a profile removes its task.
 
@@ -221,11 +221,11 @@ In **Maintenance → Automatic maintenance**, enable **After each successful bac
 
 After a successful manual or scheduled backup, the app runs `restic check`, then `restic forget` with the saved automatic retention policy, then `restic prune`. This policy is separate from the manual retention preview controls. Automatic retention deletes snapshots outside the policy and pruning reclaims their unreferenced data. At least one retention count must be positive; invalid policies stop the operation before backup begins. Check uses metadata validation unless reading all data is enabled.
 
-Restic can continue past unreadable files and save a partial snapshot of the readable data. An incomplete backup (exit 3) shows a warning with details in the operation or scheduled-run output. Dry runs, failed backups, incomplete backups, and cancelled backups skip maintenance. A failed or cancelled maintenance step stops all later steps. Backup and maintenance share the operation lock and cancellation handling. Results and output include maintenance; a maintenance failure does not undo the completed backup. Scheduled maintenance runs in the same headless job as the backup, using its saved password file on Linux, macOS, and Windows.
+Restic can continue past unreadable files and save a partial snapshot of the readable data. An incomplete backup (exit 3) shows a warning with details in the operation or scheduled-run output. Dry runs, failed backups, incomplete backups, and cancelled backups skip maintenance. A failed or cancelled maintenance step stops all later steps. Backup and maintenance share the operation lock and cancellation handling. Results and output include maintenance; a maintenance failure does not undo the completed backup. Scheduled maintenance runs in the same headless job as the backup, using its verified repository credential on Linux, macOS, and Windows.
 
 ## Scheduled backups on macOS
 
-Install rbackup in `/Applications` or another stable location. In **Repository**, select or create a password file. In **Backup → Backup schedule**, choose a daily or weekly local time and enable the schedule. Each enabled profile installs a LaunchAgent in `~/Library/LaunchAgents`. Jobs can run with rbackup closed while you are signed in, and launchd can catch up on calendar events missed during sleep. If rbackup moves, save the schedule again from its new location.
+Install rbackup in `/Applications` or another stable location. In **Repository**, test the repository connection. In **Backup → Backup schedule**, choose a daily or weekly local time and enable the schedule. Each enabled profile installs a LaunchAgent in `~/Library/LaunchAgents`. Jobs can run with rbackup closed while you are signed in, and launchd can catch up on calendar events missed during sleep. If rbackup moves, save the schedule again from its new location.
 
 The schedule panel shows the last result and recent output from the last scheduled run. If macOS denies access to a source or destination, review the scheduled-run output and the relevant privacy or background item settings in System Settings. Schedule metadata and the operation lock are stored under `~/.local/share/tauri-backup-manager/`.
 

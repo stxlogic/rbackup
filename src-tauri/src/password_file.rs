@@ -1,23 +1,84 @@
 //! Explicit creation of restic password files without replacing existing paths.
 
+/// Remove credential paths from diagnostics returned to the interface.
+pub(crate) fn redact_path(message: &str, path: &str) -> String {
+    if path.is_empty() {
+        return message.to_owned();
+    }
+    let encoded = serde_json::to_string(path).expect("strings serialize to JSON");
+    message
+        .replace(&encoded[1..encoded.len() - 1], "[saved credential]")
+        .replace(path, "[saved credential]")
+}
+
+fn managed_directory(base: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(windows) {
+        base.join("tauri-backup-manager/passwords")
+    } else {
+        base.join(".local/share/tauri-backup-manager/passwords")
+    }
+}
+
+/// Remove only regular credential files in the app's own password directory.
+pub fn remove_managed(base: &std::path::Path, path: &std::path::Path) -> Result<(), String> {
+    use std::{fs, io::ErrorKind};
+
+    let directory = managed_directory(base);
+    let valid_name = path.extension().is_some_and(|ext| ext == "password")
+        && path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(valid_id);
+    if path.parent() != Some(directory.as_path()) || !valid_name {
+        return Ok(());
+    }
+    let remove = || -> std::io::Result<()> {
+        let parent = fs::symlink_metadata(&directory)?;
+        let file = fs::symlink_metadata(path)?;
+        if !parent.is_dir() || !file.is_file() {
+            return Err(std::io::Error::other(
+                "Credential storage is not a regular file in its private directory.",
+            ));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if (parent.file_attributes() | file.file_attributes()) & 0x400 != 0 {
+                return Err(std::io::Error::other(
+                    "Credential storage must not use reparse points.",
+                ));
+            }
+        }
+        fs::remove_file(path)
+    };
+    match remove() {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Could not remove saved credential: {error}")),
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Create a profile-specific private password file and return its absolute path.
 pub fn create_managed(
     base: &std::path::Path,
     profile_id: &str,
     password: &str,
 ) -> Result<String, String> {
-    if profile_id.is_empty()
-        || profile_id.len() > 128
-        || !profile_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    if !valid_id(profile_id) {
         return Err("Invalid repository profile ID.".into());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        let directory = base.join(".local/share/tauri-backup-manager/passwords");
+        let directory = managed_directory(base);
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -37,7 +98,7 @@ pub fn create_managed(
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        let directory = base.join("tauri-backup-manager/passwords");
+        let directory = managed_directory(base);
         std::fs::create_dir_all(&directory)
             .map_err(|e| format!("Could not create password directory: {e}"))?;
         let metadata = std::fs::symlink_metadata(&directory).map_err(|e| e.to_string())?;
@@ -154,7 +215,7 @@ fn create_windows(path: &str, password: &str) -> Result<(), String> {
     if !output.status.success() {
         return Err(format!(
             "Could not create password file: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            redact_path(String::from_utf8_lossy(&output.stderr).trim(), path)
         ));
     }
     sent.map_err(|e| format!("Could not send password: {e}"))
@@ -165,6 +226,44 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    #[cfg(unix)]
+    fn removal_keeps_external_files_and_refuses_symlinks() {
+        use std::{fs, os::unix::fs::symlink};
+        let base = std::env::temp_dir().join(format!(
+            "password-removal-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let managed = create_managed(&base, "test", "fixture password").unwrap();
+        let managed = std::path::Path::new(&managed);
+        let external = base.join("external.password");
+        fs::write(&external, "keep").unwrap();
+        remove_managed(&base, &external).unwrap();
+        let link = managed.with_file_name("link.password");
+        symlink(&external, &link).unwrap();
+        assert!(remove_managed(&base, &link).is_err());
+        remove_managed(&base, managed).unwrap();
+        remove_managed(&base, managed).unwrap();
+        assert!(!managed.exists());
+        assert_eq!(fs::read_to_string(external).unwrap(), "keep");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn redacts_plain_and_json_escaped_paths() {
+        let path = r"C:\Users\example\password";
+        let encoded = serde_json::to_string(path).unwrap();
+        let diagnostics = format!("{path} {encoded}");
+        assert_eq!(
+            redact_path(&diagnostics, path),
+            "[saved credential] \"[saved credential]\""
+        );
+    }
 
     #[test]
     fn creates_private_file_and_refuses_overwrites_and_invalid_passwords() {

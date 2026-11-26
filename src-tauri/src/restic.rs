@@ -39,6 +39,10 @@ pub struct Request {
     pub repository: String,
     pub password: String,
     pub password_file: String,
+    #[serde(default)]
+    pub no_password: bool,
+    #[serde(default)]
+    pub managed_password: bool,
     pub operation: String,
     #[serde(default)]
     pub maintenance: Option<Maintenance>,
@@ -106,11 +110,24 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     if r.repository.trim().is_empty() {
         return Err("Repository location is required.".into());
     }
-    if r.password.is_empty() && r.password_file.trim().is_empty() {
+    let has_credential = !r.password.is_empty() || !r.password_file.trim().is_empty();
+    if r.no_password && has_credential {
+        return Err("No-password mode cannot be combined with a repository password.".into());
+    }
+    if !r.no_password && !has_credential {
         return Err("Enter a password or password-file path.".into());
     }
     let mut a = vec!["--repo".into(), r.repository.clone(), "--json".into()];
-    if !r.password_file.is_empty() {
+    if r.no_password {
+        a.push("--insecure-no-password".into());
+    }
+    if r.operation == "probe" {
+        a.push("--no-lock".into());
+    }
+    if r.managed_password && r.password_file.is_empty() {
+        return Err("The saved repository credential is missing.".into());
+    }
+    if !r.managed_password && !r.password_file.is_empty() {
         a.extend(["--password-file".into(), r.password_file.clone()]);
     }
     if r.repository.starts_with("sftp:") {
@@ -124,11 +141,12 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     }
     let command = match r.operation.as_str() {
         "forget_snapshot" => "forget",
+        "probe" => "snapshots",
         operation => operation,
     };
     a.push(command.into());
     match r.operation.as_str() {
-        "init" | "snapshots" | "stats" | "unlock" => {}
+        "init" | "probe" | "snapshots" | "stats" | "unlock" => {}
         "backup" => {
             if r.paths.is_empty() {
                 return Err("Add at least one source path.".into());
@@ -272,7 +290,7 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     Ok(a)
 }
 
-/// Acquire a process-wide nonblocking job lock, validate arguments, and run restic from PATH with stdin closed. Remove inherited RESTIC_PASSWORD_COMMAND, RESTIC_PASSWORD_FILE, and RESTIC_PASSWORD; set the request password only when no password file is supplied. Run stale-only unlock before existing-repository operations except read-only directory listings, aborting if cleanup fails. Capture operation output until exit. Validation, lock, and process launch failures return string errors; nonzero process exits remain Output values.
+/// Acquire a process-wide nonblocking job lock, validate arguments, and run restic from PATH with stdin closed. Remove inherited RESTIC_PASSWORD_COMMAND, RESTIC_PASSWORD_FILE, and RESTIC_PASSWORD; set the password from a managed credential or typed input as appropriate. Run stale-only unlock before existing-repository operations except probes and read-only directory listings, aborting if cleanup fails. Capture operation output until exit. Validation, lock, and process launch failures return string errors; nonzero process exits remain Output values.
 pub fn execute(r: Request) -> Result<Output, String> {
     // Keep the IPC guard as well as the cross-process lock.
     static JOB: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -294,7 +312,7 @@ pub fn execute(r: Request) -> Result<Output, String> {
 }
 
 /// Validate before modifying the repository, then remove only locks restic considers stale.
-/// Skip cleanup for initialization, version queries and read-only directory listings; abort if cleanup fails.
+/// Skip cleanup for initialization, version queries, probes and read-only directory listings; abort if cleanup fails.
 pub(crate) fn execute_with(
     r: &Request,
     mut run: impl FnMut(&Request, Vec<String>) -> Result<Output, String>,
@@ -324,7 +342,10 @@ pub(crate) fn execute_with(
             maintenance.push(step);
         }
     }
-    if !matches!(r.operation.as_str(), "init" | "version" | "unlock" | "ls") {
+    if !matches!(
+        r.operation.as_str(),
+        "init" | "version" | "unlock" | "ls" | "probe"
+    ) {
         let mut cleanup = r.clone();
         cleanup.operation = "unlock".into();
         let unlocked = run(&cleanup, arguments(&cleanup)?)?;
@@ -373,8 +394,24 @@ pub(crate) fn run_command(
     cancelled: &AtomicBool,
     executable: &Path,
 ) -> Result<Output, String> {
-    let command = command(r, &args, executable);
+    let command = command(r, &args, executable)?;
     let mut result = capture_command(command, cancelled)?;
+    if !r.password_file.is_empty() {
+        if result.code != 0 {
+            result.stdout = crate::password_file::redact_path(&result.stdout, &r.password_file);
+        }
+        result.stderr = crate::password_file::redact_path(&result.stderr, &r.password_file);
+    }
+    if r.no_password
+        && result.code != 0
+        && result
+            .stderr
+            .contains("unknown flag: --insecure-no-password")
+    {
+        result.stderr.push_str(
+            "\nUpgrade Restic to a version that supports repositories without a password.\n",
+        );
+    }
     if r.repository.starts_with("sftp:") && result.code != 0 && result.code != 130 {
         let error = result.stderr.to_ascii_lowercase();
         if [
@@ -408,7 +445,7 @@ pub(crate) fn macos_command_path(inherited: Option<&std::ffi::OsStr>) -> std::ff
 }
 
 /// Build app-owned restic processes with identical credential and SSH handling.
-pub(crate) fn command(r: &Request, args: &[String], executable: &Path) -> Command {
+pub(crate) fn command(r: &Request, args: &[String], executable: &Path) -> Result<Command, String> {
     let mut command = Command::new(executable);
     command.args(args).stdin(Stdio::null());
     #[cfg(target_os = "macos")]
@@ -421,13 +458,18 @@ pub(crate) fn command(r: &Request, args: &[String], executable: &Path) -> Comman
         .env_remove("RESTIC_PASSWORD_COMMAND")
         .env_remove("RESTIC_PASSWORD_FILE")
         .env_remove("RESTIC_PASSWORD");
-    if r.password_file.is_empty() {
+    if r.managed_password {
+        // Restic trims whitespace from --password-file, but not RESTIC_PASSWORD.
+        let password = std::fs::read_to_string(&r.password_file)
+            .map_err(|error| format!("Could not read saved repository credential: {error}"))?;
+        command.env("RESTIC_PASSWORD", password);
+    } else if !r.no_password && r.password_file.is_empty() {
         command.env("RESTIC_PASSWORD", &r.password);
     }
     if r.repository.starts_with("sftp:") {
         command.env("SSH_ASKPASS_REQUIRE", "never");
     }
-    command
+    Ok(command)
 }
 
 /// Drain both output pipes while polling for cancellation. On Unix, interrupt restic
@@ -1161,6 +1203,87 @@ mod tests {
 
         r.operation = "prune".into();
         assert!(execute_with(&r, |_, _| panic!("invalid requests must not run cleanup")).is_err());
+    }
+
+    #[test]
+    fn repository_probe_does_not_unlock_and_preserves_errors() {
+        let mut probe = request(Path::new("/unused"), "probe");
+        probe.password.clear();
+        probe.no_password = true;
+        for code in [0, 1, 10, 12, 130] {
+            let mut calls = 0;
+            let result = execute_with(&probe, |step, args| {
+                calls += 1;
+                assert_eq!(step.operation, "probe");
+                assert_eq!(args.last().unwrap(), "snapshots");
+                assert!(args.iter().any(|arg| arg == "--no-lock"));
+                assert!(args.iter().any(|arg| arg == "--insecure-no-password"));
+                Ok(Output {
+                    interrupted_maintenance: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    code,
+                })
+            })
+            .unwrap();
+            assert_eq!(calls, 1);
+            assert_eq!(result.code, code);
+        }
+        probe.password = "must not be ignored".into();
+        assert!(arguments(&probe).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires restic with --insecure-no-password on PATH"]
+    fn real_restic_probe_and_init_with_and_without_password() {
+        let base = std::env::temp_dir().join(format!(
+            "restic-passwordless-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&base).unwrap();
+        let repository = base.join("repository");
+        let mut probe = request(&repository, "probe");
+        probe.password.clear();
+        probe.no_password = true;
+        let cancelled = AtomicBool::new(false);
+        let run = |request: &Request| {
+            execute_with(request, |step, mut args| {
+                args.insert(0, "--no-cache".into());
+                run_command(step, args, &cancelled, Path::new("restic"))
+            })
+            .unwrap()
+        };
+        assert_eq!(run(&probe).code, 10);
+        assert!(!repository.exists());
+
+        let mut init = probe.clone();
+        init.operation = "init".into();
+        let initialized = run(&init);
+        assert_eq!(initialized.code, 0, "{}", initialized.stderr);
+        let connected = run(&probe);
+        assert_eq!(connected.code, 0, "{}", connected.stderr);
+        assert_eq!(connected.stdout.trim(), "[]");
+        let protected = base.join("protected");
+        let password_file = base.join("credential");
+        crate::password_file::create(password_file.to_str().unwrap(), "  exact password  ")
+            .unwrap();
+        let mut saved = request(&protected, "init");
+        saved.password.clear();
+        saved.password_file = password_file.to_str().unwrap().into();
+        saved.managed_password = true;
+        let initialized = run(&saved);
+        assert_eq!(initialized.code, 0, "{}", initialized.stderr);
+        saved.operation = "probe".into();
+        assert_eq!(run(&saved).code, 0);
+        let mut typed = request(&protected, "probe");
+        assert_eq!(run(&typed).code, 12);
+        typed.password = "  exact password  ".into();
+        assert_eq!(run(&typed).code, 0);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

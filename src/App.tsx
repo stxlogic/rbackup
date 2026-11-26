@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import "./App.css";
 import { loadProfiles, type Profile } from "./profiles";
+import { isMissingRepository, pendingPasswordFile } from "./repositoryConnection";
 import SnapshotBrowser, { type Entry, type Snapshot } from "./SnapshotBrowser";
 import SchedulePanel from "./SchedulePanel";
 import OperationOutput from "./OperationOutput";
 import RcloneSetup from "./RcloneSetup";
+import RepositoryDialog from "./RepositoryDialog";
 import SftpSetup from "./SftpSetup";
 import S3Setup from "./S3Setup";
 import { schedulerAction } from "./scheduler";
@@ -107,7 +109,18 @@ function App() {
     const savedRepositoryType = getRepositoryType(profile.repository);
     const repositoryType = selectedRepositoryType ?? savedRepositoryType;
     const locationMatchesType = repositoryType === savedRepositoryType;
-    const [repositoryMissing, setRepositoryMissing] = useState(false);
+    const createDialog = useRef<HTMLDialogElement>(null);
+    const removeDialog = useRef<HTMLDialogElement>(null);
+    const deleteDialog = useRef<HTMLDialogElement>(null);
+    const pruneDialog = useRef<HTMLDialogElement>(null);
+    const [snapshotToDelete, setSnapshotToDelete] = useState<Snapshot | null>(null);
+    const [pruneConfirmation, setPruneConfirmation] = useState("");
+    const connectionPending = useRef(false);
+    const stagedPassword = useRef<{ profileId: string; repository: string; password: string; path: string } | null>(null);
+    const pendingPasswordKey = `restic-pending-password:${profile.id}`;
+    const pendingFile = pendingPasswordFile(localStorage.getItem(pendingPasswordKey), profile.repository);
+    const availablePassword = pendingFile || profile.passwordFile;
+    const credentials = { password: "", passwordFile: profile.passwordFile, noPassword: profile.noPassword ?? false, managedPassword: profile.managedPassword ?? false };
     const [selected, setSelected] = useState("");
     const [browserOpen, setBrowserOpen] = useState(false);
     const [mounted, setMounted] = useState<MountedSnapshot | null>(null);
@@ -118,6 +131,7 @@ function App() {
     const [busy, setBusy] = useState("");
     const [cancelling, setCancelling] = useState(false);
     const [cancelError, setCancelError] = useState("");
+    const [feedbackTarget, setFeedbackTarget] = useState<{ tab: string; action: string }>();
     const [notice, setNotice] = useState("");
     const [noticeTone, setNoticeTone] = useState<"success" | "warning" | "error">("error");
     const [output, setOutput] = useState("");
@@ -169,21 +183,41 @@ function App() {
     }
     /** Remove the schedule and stop its service before deleting the local profile. */
     async function removeProfile() {
-        if (!window.confirm("Remove this saved repository configuration and its schedule? Repository data and password files will remain.")) return;
+        setFeedbackTarget({ tab: "Repository", action: "repository" });
         setBusy("profile removal"); setNotice("");
         try {
             if (desktop) { await synchronization.current; await schedulerAction("remove", profile.id); }
             const next = profiles.filter(p => p.id !== active);
-            save(next); reset(); setActive(next[0].id);
-        } catch (error) { setNoticeTone("error"); setNotice(String(error)); }
-        finally { setBusy(""); }
+            const referenced = new Set(next.flatMap(item => [
+                item.passwordFile,
+                pendingPasswordFile(localStorage.getItem(`restic-pending-password:${item.id}`)),
+            ]));
+            const paths = [...new Set([
+                profile.passwordFile,
+                pendingPasswordFile(localStorage.getItem(pendingPasswordKey)),
+            ])].filter(path => path && !referenced.has(path));
+            save(next);
+            reset();
+            try {
+                localStorage.removeItem(pendingPasswordKey);
+                if (desktop && paths.length) await invoke("remove_password_files", { paths });
+            } catch (error) {
+                throw new Error(`Repository profile removed. ${String(error)}`);
+            } finally {
+                setActive(next[0].id);
+            }
+        } catch (error) {
+            setFeedbackTarget({ tab: "Repository", action: "repository" });
+            setNoticeTone("error");
+            setNotice(String(error));
+        } finally { setBusy(""); }
     }
     /** Update profile state and persist the supplied profiles in local storage. Storage errors propagate to the caller. */
-    function save(next: Profile[]) { setProfiles(next); localStorage.setItem("restic-profiles", JSON.stringify(next)); }
+    function save(next: Profile[]) { localStorage.setItem("restic-profiles", JSON.stringify(next)); setProfiles(next); }
     /** Clear the session password, loaded repository data, connection status, retention preview, output, and notice when switching profiles. Activity history remains session-wide. */
-    function reset() { setSelectedRepositoryType(undefined); setRepositoryMissing(false); setPassword(""); setSnapshots([]); setSelected(""); setBrowserOpen(false); setConnected(false); setPreview(""); setConfirmation(""); setStats(null); setOutput(""); setNotice(""); }
-    /** Persist one field of the active profile. Repository or password-file changes invalidate loaded connection data and retention previews. */
+    function reset() { setFeedbackTarget(undefined); setSelectedRepositoryType(undefined); setPassword(""); setSnapshots([]); setSelected(""); setBrowserOpen(false); setConnected(false); setPreview(""); setConfirmation(""); setStats(null); setOutput(""); setNotice(""); }
     async function browseRepository() {
+        setListing(true);
         try {
             const folder = await invoke<string | null>("browse_repository");
             if (folder !== null) {
@@ -191,9 +225,10 @@ function App() {
                 if (folder !== profile.repository) update("repository", folder);
             }
         } catch (error) {
+            setFeedbackTarget({ tab: "Repository", action: "browse" });
             setNoticeTone("error");
             setNotice(`Could not browse for a repository folder: ${String(error)}`);
-        }
+        } finally { setListing(false); }
     }
 
     function updateRepositoryLocation(location: string) {
@@ -201,9 +236,10 @@ function App() {
         update("repository", location);
     }
 
-    function update<K extends keyof Profile>(key: K, value: Profile[K]) { save(profiles.map(p => p.id === active ? { ...p, [key]: value } : p)); if (key === "repository" || key === "passwordFile") { setRepositoryMissing(false); setConnected(false); setSnapshots([]); setSelected(""); setBrowserOpen(false); setStats(null); setPreview(""); } }
+    /** Persist one field and invalidate loaded data when the location changes. */
+    function update<K extends keyof Profile>(key: K, value: Profile[K]) { save(profiles.map(p => p.id === active ? { ...p, [key]: value } : p)); if (key === "repository" || key === "passwordFile") { setFeedbackTarget(undefined); setConnected(false); setSnapshots([]); setSelected(""); setBrowserOpen(false); setStats(null); setPreview(""); } }
     function invokeRestic(operation: string, extra: Record<string, unknown> = {}) {
-        return invoke<Result>("run_restic", { request: { repository: profile.repository, password, passwordFile: profile.passwordFile, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
+        return invoke<Result>("run_restic", { request: { repository: profile.repository, ...credentials, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
     }
     /** Run and record one operation, reloading snapshots after a backup or prune. */
     async function run(operation: string, extra: Record<string, unknown> = {}, throwErrors = false) {
@@ -211,6 +247,7 @@ function App() {
         const dryRun = extra.dryRun === true;
         const backupPreview = operation === "backup" && dryRun;
         const retentionPreview = operation === "forget" && dryRun;
+        setFeedbackTarget({ tab, action: operation });
         const label = backupPreview ? "backup preview" : retentionPreview ? "retention preview" : operation;
         let reloadSnapshots = false;
         setCancelling(false); setCancelError("");
@@ -240,15 +277,6 @@ function App() {
                         : `${label} cancelled. Changes already made are not undone. Refresh repository data before continuing.`);
                 if (dryRun) return null;
                 setConnected(false); setSnapshots([]); setSelected(""); setBrowserOpen(false); setStats(null); setPreview("");
-                return null;
-            }
-            // Restic uses exit 10 when the repository does not exist.
-            if (operation === "snapshots" && result.code === 10) {
-                setRepositoryMissing(true);
-                setSnapshots([]); setSelected(""); setBrowserOpen(false); setStats(null); setPreview("");
-                setNoticeTone("warning");
-                setNotice(`No repository found at ${profile.repository}. You can initialize one in Repository settings.`);
-                setTab("Repository");
                 return null;
             }
             if (incomplete) {
@@ -286,7 +314,7 @@ function App() {
                 } catch (error) {
                     setConnected(false);
                     setNoticeTone(tone => tone === "success" ? "warning" : tone);
-                    setNotice(message => `${message} Could not reload snapshots. Use Connect / refresh to retry.`);
+                    setNotice(message => `${message} Could not reload snapshots. Use Connect repository to retry.`);
                     setOutput(previous => [previous, `Snapshot reload: ${error instanceof Error ? error.message : String(error)}`].filter(Boolean).join("\n"));
                 }
             }
@@ -302,37 +330,93 @@ function App() {
             setCancelError(error instanceof Error ? error.message : String(error));
         }
     }
-    /** Create a managed password file and persist its returned location in the profile. */
-    async function createPasswordFile() {
-        if (busy) return;
-        setBusy("password file creation"); setNotice(""); setNoticeTone("error");
-        try {
-            if (!desktop) throw new Error("Open the desktop app to create a password file.");
-            const path = await invoke<string>("create_password_file", { profileId: profile.id, password });
-            update("passwordFile", path);
-            setNoticeTone("success");
-            setNotice("Password file created. This repository will use it for repository operations.");
-        } catch (error) {
-            setNotice(error instanceof Error ? error.message : String(error));
-        } finally { setBusy(""); setCancelling(false); }
-    }
     function loadSnapshotList(stdout: string) {
-        const data = JSON.parse(stdout) as Snapshot[] | null;
+        setSnapshotList(JSON.parse(stdout) as Snapshot[] | null);
+    }
+    function setSnapshotList(data: Snapshot[] | null) {
         setSnapshots((data ?? []).sort((a, b) => Date.parse(b.time) - Date.parse(a.time)));
-        setRepositoryMissing(false); setConnected(true);
+        setConnected(true);
         setSelected(""); setBrowserOpen(false); setPreview("");
     }
-    /** Mark the repository connected only after reading its snapshot list. */
-    async function refresh() {
-        if (busy) return;
-        setRepositoryMissing(false);
-        const result = await run("snapshots");
-        if (result) { try { loadSnapshotList(result.stdout); setNotice(connected ? "Repository refreshed." : "Repository connected."); } catch { setNoticeTone("error"); setNotice("Could not read the repository’s snapshot list."); setConnected(false); } }
-        else setConnected(false);
+    async function refresh(action: "test" | "reconnect" | "create" = "test") {
+        if (busy || connectionPending.current || !profile.repository.trim() || !locationMatchesType) return;
+        connectionPending.current = true;
+        setFeedbackTarget({ tab: "Repository", action: "repository" });
+        setBusy("repository connection"); setCancelling(false); setCancelError(""); setNotice(""); setNoticeTone("error");
+        const typed = action === "reconnect" ? "" : password;
+        const noPassword = !typed && !availablePassword;
+        let auth = { password: typed, passwordFile: typed ? "" : availablePassword, noPassword, managedPassword: !typed && (!!pendingFile || (profile.managedPassword ?? false)) };
+        let initialized = false;
+        try {
+            if (!desktop) throw new Error("Open the desktop app to test the repository connection.");
+            async function savePassword() {
+                const staged = stagedPassword.current;
+                if (staged && staged.profileId === profile.id && staged.repository === profile.repository && staged.password === typed) {
+                    return staged.path;
+                }
+                const path = await invoke<string>("create_password_file", { profileId: crypto.randomUUID(), password: typed });
+                stagedPassword.current = { profileId: profile.id, repository: profile.repository, password: typed, path };
+                return path;
+            }
+            if (action === "create") {
+                if (typed) {
+                    const passwordFile = await savePassword();
+                    localStorage.setItem(pendingPasswordKey, JSON.stringify({ repository: profile.repository, passwordFile }));
+                    auth = { ...auth, password: "", passwordFile, managedPassword: true };
+                }
+                const result = await invokeRestic("init", auth);
+                initialized = result.code === 0;
+                if (!initialized) {
+                    setOutput([result.stdout, result.stderr].filter(Boolean).join("\n"));
+                    if (result.code === 130) throw new Error("Creation was interrupted. Connect again to see whether the repository was created.");
+                    throw new Error(result.stderr || result.stdout || `Initialization failed (exit ${result.code}). Connect before retrying.`);
+                }
+            }
+            const probe = await invokeRestic("probe", auth);
+            setOutput([probe.stdout, probe.stderr].filter(Boolean).join("\n"));
+            if (isMissingRepository(probe.code, `${probe.stdout}\n${probe.stderr}`) && action !== "create") {
+                setConnected(false); setSnapshots([]); setSelected(""); setBrowserOpen(false); setStats(null); setPreview("");
+                setNoticeTone("warning");
+                setNotice(`No repository found at ${profile.repository}.`);
+                setTab("Repository");
+                if (action === "test") createDialog.current?.showModal();
+                return;
+            }
+            if (probe.code !== 0) {
+                if (probe.code === 12) throw new Error("The repository could not be opened with this password. Check the repository password and try again.");
+                if (probe.code === 130) {
+                    setNoticeTone("warning");
+                    throw new Error("Repository connection cancelled.");
+                }
+                throw new Error(probe.stderr || probe.stdout || `Connection test exited with code ${probe.code}.`);
+            }
+            const data = JSON.parse(probe.stdout) as Snapshot[] | null;
+            if (data !== null && !Array.isArray(data)) throw new Error("Could not read the repository’s snapshot list.");
+            if (typed && action !== "create") auth = { ...auth, password: "", passwordFile: await savePassword(), managedPassword: true };
+            const { passwordFile, managedPassword } = auth;
+            if (passwordFile !== profile.passwordFile || noPassword !== (profile.noPassword ?? false)) {
+                save(profiles.map(item => item.id === profile.id ? { ...item, passwordFile, noPassword, managedPassword } : item));
+            }
+            if (pendingPasswordFile(localStorage.getItem(pendingPasswordKey), profile.repository)) {
+                localStorage.removeItem(pendingPasswordKey);
+            }
+            setSnapshotList(data);
+            stagedPassword.current = null;
+            setPassword("");
+            setNoticeTone("success");
+            setNotice(action === "create" ? "Repository created and connected." : typed && availablePassword ? "Repository connected. Saved password updated." : "Repository connected.");
+        } catch (error) {
+            if (action !== "test" || !typed) setConnected(false);
+            if (action === "reconnect") setTab("Repository");
+            const reason = error instanceof Error ? error.message : String(error);
+            setNotice(initialized ? `Repository was created, but verification did not finish. Connect again. ${reason}` : reason);
+        } finally {
+            connectionPending.current = false;
+            setBusy(""); setCancelling(false);
+        }
     }
     async function deleteSnapshot(snapshot: Snapshot) {
         const label = snapshot.short_id || snapshot.id.slice(0, 8);
-        if (!window.confirm(`Permanently delete snapshot ${label} from ${snapshot.hostname}, created ${new Date(snapshot.time).toLocaleString()}? This recovery point cannot be restored after deletion.`)) return;
         const result = await run("delete snapshot", { operation: "forget_snapshot", snapshot: snapshot.id, confirmation: "FORGET" });
         if (!result) return;
 
@@ -350,11 +434,12 @@ function App() {
     useEffect(() => {
         if (!desktop || !profile.repository.trim()) return;
         const timer = window.setTimeout(() => {
-            if (profile.passwordFile.trim()) void refresh();
+            if (availablePassword || profile.noPassword) void refresh("reconnect");
             else {
+                setFeedbackTarget({ tab: "Repository", action: "repository" });
                 setTab("Repository");
                 setNoticeTone("warning");
-                setNotice("Enter your session password and connect, or save a password file to reconnect automatically next time.");
+                setNotice("Enter the repository password if it has one, then connect.");
             }
         }, 0);
         return () => window.clearTimeout(timer);
@@ -369,7 +454,7 @@ function App() {
             }
             const result = await invoke<Result>("run_restic", {
                 request: {
-                    repository: profile.repository, password, passwordFile: profile.passwordFile,
+                    repository: profile.repository, ...credentials,
                     operation: "ls", snapshot, directory,
                 }
             });
@@ -381,12 +466,12 @@ function App() {
     }
     async function mountAction(action: "start" | "stop", snapshot = selected) {
         if (mountBusy) return;
+        setFeedbackTarget({ tab, action: "mount" });
         setMountBusy(true); setMountError("");
         try {
             const info = await invoke<MountedSnapshot | null>("snapshot_mount", {
                 action, request: action === "start" ? {
-                    repository: profile.repository, password,
-                    passwordFile: profile.passwordFile, operation: "ls", snapshot
+                    repository: profile.repository, ...credentials, operation: "ls", snapshot
                 } : null,
             });
             setMounted(info); setNoticeTone("success");
@@ -406,7 +491,7 @@ function App() {
     function browseMounted() {
         if (!mounted) return;
         const owner = profiles.find(item => item.repository === mounted.repository);
-        if (!owner) { setNoticeTone("error"); setNotice("Select or add the mounted repository before restoring its files."); return; }
+        if (!owner) { setFeedbackTarget({ tab, action: "mount" }); setNoticeTone("error"); setNotice("Select or add the mounted repository before restoring its files."); return; }
         if (owner.id !== active) { reset(); setActive(owner.id); }
         setSelected(mounted.snapshot); setBrowserOpen(true);
     }
@@ -415,17 +500,31 @@ function App() {
             ? { id: mounted.snapshot, short_id: mounted.snapshot.slice(0, 8), hostname: "Read-only mount", time: "", paths: [] } : undefined);
     const filtered = snapshots.filter(s => `${s.id} ${s.hostname} ${s.paths.join(" ")} ${s.tags?.join(" ")}`.toLowerCase().includes(query.toLowerCase()));
     const policyKey = JSON.stringify([active, profile.repository, policy]);
-    const progressText = busy === "snapshots"
+    const progressText = busy === "repository connection"
         ? cancelling ? (connected ? "Cancelling repository refresh…" : "Cancelling repository connection…")
             : connected ? "Refreshing repository…" : "Connecting to repository…"
         : cancelling ? `Cancelling ${busy}… Waiting for restic to stop.`
             : busy === "snapshot reload" ? "Reloading snapshots…"
                 : `Running ${busy}… Keep the app open until it finishes.`;
+    const statusClass = `status${busy || notice ? " visible" : ""} status-${busy ? "progress" : noticeTone}`;
+    const statusMessage = busy ? <><span className="spinner" /> {progressText}</> : notice;
+    function actionFeedback(...actions: string[]) {
+        if ((!busy && !notice) || feedbackTarget?.tab !== tab || !actions.includes(feedbackTarget.action)) return null;
+        const canCancel = !!busy && busy !== "profile removal";
+        return <div className={`${statusClass} action-feedback`}>
+            <span role="status">{statusMessage}</span>
+            {canCancel && <a className="action-cancel" href="#" aria-disabled={cancelling || undefined} onClick={event => {
+                event.preventDefault();
+                if (!cancelling) void cancelOperation();
+            }}>{cancelling ? "Cancelling…" : "Cancel"}</a>}
+            {canCancel && cancelError && <div role="alert" className="result-error">{cancelError}</div>}
+        </div>;
+    }
     const sidebarContents = <>
         <div className="brand"><img className="brand-mark" src="/rbackup.svg" alt="" width="40" height="40" /><div>rbackup<span>Backup Manager for Restic</span></div></div>
         <div className="nav-label">WORKSPACE</div>
         <nav aria-label="Main navigation">{["Overview", "Repository", "Backup", "Snapshots", "Maintenance", "Logs"].map((name, i) => <button key={name} className={tab === name ? "nav-item active" : "nav-item"} onClick={() => navigate(name)} aria-current={tab === name ? "page" : undefined}><span aria-hidden="true">{["◫", "▣", "↑", "◷", "⚙", "≡"][i]}</span>{name}</button>)}</nav>
-        <div className="sidebar-bottom"><span className="dot" /> Local desktop workspace<p>Encrypted backups.<br />Recovery you control.</p><button className="text-button" disabled={!!busy || listing || mountBusy} onClick={() => void run("version")}>Check restic version ↗</button></div>
+        <div className="sidebar-bottom"><span className="dot" /> Local desktop workspace<p>Encrypted backups.<br />Recovery you control.</p><button className="text-button" disabled={!!busy || listing || mountBusy} onClick={() => void run("version")}>Check restic version ↗</button>{actionFeedback("version")}</div>
     </>;
     return <div className="app-shell">
         <aside className="sidebar desktop-sidebar">{sidebarContents}</aside>
@@ -444,23 +543,42 @@ function App() {
                 {/* <div className="eyebrow">YOUR DATA, PROTECTED</div> */}
                 <h1 ref={pageHeading} tabIndex={-1}>{tab === "Overview" ? "Backup overview" : tab}</h1>
                 <p>{({ Overview: "A clear view of your backups, from source to recovery.", Repository: "Connect to an existing repository or create an encrypted one.", Backup: "Choose what matters. Keep a recoverable copy.", Snapshots: "Explore your history and bring your files back.", Maintenance: "Check integrity and manage your retention policy.", Logs: "Review command output and recent runs." } as Record<string, string>)[tab]}</p>
-            </div><button disabled={!!busy || listing || mountBusy} className="primary" onClick={() => void refresh()}>↻ Connect / refresh</button></div>
+            </div></div>
             {!desktop && <div className="banner">Interface preview · Run the Tauri desktop app to connect to restic.</div>}
             <div className="profile-bar">
                 <label>Repository<select disabled={!!busy || listing || mountBusy} value={active} onChange={e => { reset(); setActive(e.target.value); }}>{profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
                 <div className="repository-path"><span>Repository path</span><code>{profile.repository || "No location configured"}</code></div>
                 <button className="primary" disabled={!!busy || listing || mountBusy} onClick={addProfile}>+ New repository</button>
             </div>
-            <div role="status" aria-live="polite" className={`status${busy || notice ? " visible" : ""} status-${busy ? "progress" : noticeTone}`}>{busy ? <><span className="spinner" /> {progressText}</> : notice}</div>
-            {busy && busy !== "password file creation" && busy !== "profile removal" && <div className="actions cancel-actions"><button className="danger" disabled={cancelling} onClick={() => void cancelOperation()}>{cancelling ? "Cancelling…" : "Cancel operation"}</button>{cancelError && <span role="alert" className="result-error">{cancelError}</span>}</div>}
             {scheduleSyncError && <p role="alert" className="result-error">Schedule synchronization: {scheduleSyncError}</p>}
             {mounted && <div className="mount-status"><span>Read-only mount · <code>{mounted.snapshot.slice(0, 8)}</code></span><code>{mounted.path}</code><button disabled={mountBusy || !!busy || listing} onClick={browseMounted}>Browse mounted snapshot</button><button disabled={mountBusy} onClick={() => void mountAction("stop")}>{mountBusy ? "Working…" : "Unmount"}</button></div>}
+            {actionFeedback("mount")}
+            <RepositoryDialog dialogRef={createDialog} title="Create repository?"
+                confirmLabel={password || availablePassword ? "Create repository" : "Create without a password"}
+                onConfirm={() => void refresh("create")}>
+                <p>No repository exists at <code>{profile.repository}</code>.</p>
+                {!password && !availablePassword && <p>Anyone with access to the repository storage can read its contents if it has no password.</p>}
+            </RepositoryDialog>
+            <RepositoryDialog dialogRef={removeDialog} title="Remove repository?"
+                confirmLabel="Remove repository" destructive onConfirm={() => void removeProfile()}>
+                <p>Remove <strong>{profile.name}</strong> from rbackup? Repository data will not be removed.</p>
+            </RepositoryDialog>
+            <RepositoryDialog dialogRef={deleteDialog} title="Delete snapshot?"
+                confirmLabel="Delete snapshot" destructive onConfirm={() => { if (snapshotToDelete) void deleteSnapshot(snapshotToDelete); }}>
+                {snapshotToDelete && <p>Permanently delete snapshot <code>{snapshotToDelete.short_id || snapshotToDelete.id.slice(0, 8)}</code> from {snapshotToDelete.hostname}, created {new Date(snapshotToDelete.time).toLocaleString()}? This recovery point cannot be restored after deletion.</p>}
+            </RepositoryDialog>
+            <RepositoryDialog dialogRef={pruneDialog} title="Prune repository?"
+                confirmLabel="Prune repository" destructive confirmDisabled={pruneConfirmation !== "PRUNE"}
+                onConfirm={() => void run("prune", { confirmation: pruneConfirmation })}>
+                <p>Pruning permanently removes unused data from the repository.</p>
+                <label>Type PRUNE to confirm<input value={pruneConfirmation} onChange={event => setPruneConfirmation(event.target.value)} autoComplete="off" /></label>
+            </RepositoryDialog>
             <fieldset disabled={!!busy || listing || mountBusy} className="workspace">
                 {tab === "Overview" && <>
                     <div className="metrics"><button type="button" className="snapshot-metric" onClick={() => navigate("Snapshots")}><span>AVAILABLE SNAPSHOTS</span><strong>{connected ? snapshots.length : "—"}</strong><small>{connected ? "In this repository" : "Connect to load snapshots"}</small></button><article><span>LATEST BACKUP</span><strong className="date-value">{snapshots.length ? new Date([...snapshots].sort((a, b) => b.time.localeCompare(a.time))[0].time).toLocaleDateString() : "—"}</strong><small>{snapshots.length ? "Most recent snapshot" : "No snapshot loaded"}</small></article><article><span>RESTORE SIZE</span><strong>{stats ? size(stats.total_size) : "—"}</strong><small>{stats ? `${stats.total_file_count ?? 0} files (all snapshots)` : "Load statistics below"}</small></article></div>
-                    <div className="columns"><section className="card"><div className="card-heading"><h2>Your backup workflow</h2><span className="badge">RESTIC POWERED</span></div>{[["01", "Connect a repository", "Set your storage location and unlock credentials.", "Repository"], ["02", "Create a snapshot", "Back up files with tags and exclusion patterns.", "Backup"], ["03", "Test your recovery", "Browse snapshots and restore into a new folder.", "Snapshots"]].map(([n, title, description, destination]) => <button className="workflow" key={n} onClick={() => navigate(destination)}><span className="step">{n}</span><div><strong>{title}</strong><p>{description}</p></div><span>→</span></button>)}</section><section className="card"><h2>Repository health</h2><p>Check the repository structure regularly, and run a full data check when you need deeper verification.</p><button onClick={() => void run("check")}>Run integrity check</button><button onClick={async () => { const r = await run("stats"); if (r) { try { setStats(JSON.parse(r.stdout)); } catch { setNoticeTone("error"); setNotice("Could not parse repository statistics."); } } }}>Load statistics</button><div className="tip">Keep your repository password somewhere safe. A backup is useful only if you can restore it.</div></section></div>
+                    <div className="columns"><section className="card"><div className="card-heading"><h2>Your backup workflow</h2><span className="badge">RESTIC POWERED</span></div>{[["01", "Connect a repository", "Set your storage location and unlock credentials.", "Repository"], ["02", "Create a snapshot", "Back up files with tags and exclusion patterns.", "Backup"], ["03", "Test your recovery", "Browse snapshots and restore into a new folder.", "Snapshots"]].map(([n, title, description, destination]) => <button className="workflow" key={n} onClick={() => navigate(destination)}><span className="step">{n}</span><div><strong>{title}</strong><p>{description}</p></div><span>→</span></button>)}</section><section className="card"><h2>Repository health</h2><p>Check the repository structure regularly, and run a full data check when you need deeper verification.</p><button onClick={() => void run("check")}>Run integrity check</button><button onClick={async () => { const r = await run("stats"); if (r) { try { setStats(JSON.parse(r.stdout)); } catch { setNoticeTone("error"); setNotice("Could not parse repository statistics."); } } }}>Load statistics</button>{actionFeedback("check", "stats")}<div className="tip">Keep your repository password somewhere safe. A backup is useful only if you can restore it.</div></section></div>
                 </>}
-                {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2><p>Repository settings save automatically on this device. Typed passwords stay in memory unless you explicitly create a password file.</p>{repositoryType === "sftp" && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} value={profile.name} onChange={e => update("name", e.target.value)} /></label>
+                {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2><p>Repository settings save automatically on this device.</p>{repositoryType === "sftp" && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} value={profile.name} onChange={e => update("name", e.target.value)} /></label>
                 <label className="repository-type">Repository type
                     <select value={repositoryType} onChange={e => setSelectedRepositoryType(e.target.value as RepositoryType)}>
                         {Object.entries(repositoryTypes).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
@@ -473,20 +591,20 @@ function App() {
                     <label>Repository location<input placeholder={repositoryType === "local" ? "/mnt/backups/restic" : "Enter a restic backend URL"} value={profile.repository} onChange={e => updateRepositoryLocation(e.target.value)} spellCheck={false} /></label>
                     {desktop && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && <button type="button" aria-label="Browse for a repository folder" onClick={() => void browseRepository()}>Browse</button>}
                 </div>
+                {actionFeedback("browse")}
                 {!!profile.repository.trim() && !locationMatchesType && <p>Enter a repository location that matches the selected type.</p>}
-                <div className="form-grid"><label>Session password<input type="password" autoComplete="off" value={password} onChange={e => { setPassword(e.target.value); setRepositoryMissing(false); setPreview(""); }} /></label><label>Password file (takes priority)<input placeholder="Created automatically, or enter an existing file" value={profile.passwordFile} onChange={e => update("passwordFile", e.target.value)} /></label></div><button disabled={!password} onClick={() => void createPasswordFile()}>Create password file</button><p>Save the session password to a private file and use it for this repository. Existing files are never overwritten.</p><p>Use an absolute local path or a restic backend URL. Remote storage credentials are inherited from the app’s environment. URLs, paths and repository settings are stored unencrypted; avoid embedding credentials in a repository URL.</p><div className="actions"><button className="primary" disabled={!locationMatchesType || !profile.repository.trim() || !(password || profile.passwordFile.trim())} onClick={() => void refresh()}>{connected ? "Refresh repository" : "Connect"}</button>
-                    {repositoryMissing && locationMatchesType && <button onClick={async () => {
-                        if (!window.confirm(`Initialize a new encrypted repository at ${profile.repository}? Keep a safe copy of your password.`)) return;
-                        setRepositoryMissing(false);
-                        if (await run("init")) await refresh();
-                    }}>Initialize new repository</button>}
-                    <button onClick={() => { setPassword(""); setRepositoryMissing(false); }}>Clear session password</button>{profiles.length > 1 && <button className="danger" onClick={() => void removeProfile()}>Remove repository</button>}</div></section>}
-                {tab === "Backup" && <section className="card form-card"><h2>Create a backup</h2><label>Source paths · one absolute path per line<textarea rows={5} placeholder={"/home/you/Documents\n/home/you/Pictures"} value={profile.sources} onChange={e => update("sources", e.target.value)} /></label><div className="form-grid"><label>Exclude patterns · one per line<textarea rows={4} placeholder={"*.tmp\n**/node_modules"} value={profile.excludes} onChange={e => update("excludes", e.target.value)} /></label><label>Tags · one per line<textarea rows={4} placeholder={"documents\nmanual"} value={profile.tags} onChange={e => update("tags", e.target.value)} /></label></div><label className="checkbox"><input type="checkbox" role="switch" checked={dryRun} onChange={e => setDryRun(e.target.checked)} /> Dry run · preview without creating a snapshot</label><div className="actions"><button className="primary" onClick={() => void run("backup", { dryRun })}>{dryRun ? "Preview backup" : "Back up now"} ↑</button></div><p>Sources must exist on this computer. Snapshots reload automatically after a backup.</p></section>}
+                <label>Repository password<input className="repository-password" type="password" autoComplete="off" placeholder={availablePassword ? "••••••••" : undefined} value={password} onChange={e => { setPassword(e.target.value); setFeedbackTarget(undefined); setPreview(""); }} /></label>
+                <p>{availablePassword ? "Your saved password is used when this field is blank." : "Leave blank for a repository without a password."}</p>
+                <p>Use an absolute local path or a Restic backend URL. Remote storage credentials are inherited from the app’s environment.</p>
+                <div className="actions"><button className="primary" disabled={!locationMatchesType || !profile.repository.trim()} onClick={() => void refresh()}>Connect repository</button>
+                    {profiles.length > 1 && <button className="danger" onClick={() => removeDialog.current?.showModal()}>Remove repository</button>}</div>{actionFeedback("repository")}</section>}
+                {tab === "Backup" && <section className="card form-card"><h2>Create a backup</h2><label>Source paths · one absolute path per line<textarea rows={5} placeholder={"/home/you/Documents\n/home/you/Pictures"} value={profile.sources} onChange={e => update("sources", e.target.value)} /></label><div className="form-grid"><label>Exclude patterns · one per line<textarea rows={4} placeholder={"*.tmp\n**/node_modules"} value={profile.excludes} onChange={e => update("excludes", e.target.value)} /></label><label>Tags · one per line<textarea rows={4} placeholder={"documents\nmanual"} value={profile.tags} onChange={e => update("tags", e.target.value)} /></label></div><label className="checkbox"><input type="checkbox" role="switch" checked={dryRun} onChange={e => setDryRun(e.target.checked)} /> Dry run · preview without creating a snapshot</label><div className="actions"><button className="primary" onClick={() => void run("backup", { dryRun })}>{dryRun ? "Preview backup" : "Back up now"} ↑</button></div>{actionFeedback("backup")}<p>Sources must exist on this computer. Snapshots reload automatically after a backup.</p></section>}
                 {tab === "Snapshots" && <section className="card">
                     <div className="card-heading">
                         <h2>Snapshot history <span className="count">{snapshots.length}</span></h2>
                         <input aria-label="Filter snapshots" placeholder="Filter by host, path, tag or ID…" value={query} onChange={e => setQuery(e.target.value)} />
                     </div>
+                    {actionFeedback("delete snapshot", "restore")}
                     {!filtered.length ? <div className="empty">{connected ? "No matching snapshots. Create a backup to get started." : "Connect to your repository to load its snapshots."}</div> :
                         <div className="table-scroll snapshot-history-list" role="region" aria-label="Snapshot history" tabIndex={0}>
                             <table>
@@ -506,7 +624,7 @@ function App() {
                                             <button type="button" title={isMounted ? "Snapshot mounted" : "Mount snapshot"} aria-label={isMounted ? `Snapshot ${label} is mounted` : `Mount snapshot ${label}`} disabled={!connected || isMounted} onClick={() => void mountAction("start", snapshot.id)}>
                                                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M12 11V3m-4 4 4-4 4 4M16 17.5h2" /></svg>
                                             </button>
-                                            <button type="button" className="danger" title="Delete snapshot" aria-label={`Delete snapshot ${label}`} disabled={!connected || mounted?.repository === profile.repository} onClick={() => void deleteSnapshot(snapshot)}>
+                                            <button type="button" className="danger" title="Delete snapshot" aria-label={`Delete snapshot ${label}`} disabled={!connected || mounted?.repository === profile.repository} onClick={() => { setSnapshotToDelete(snapshot); deleteDialog.current?.showModal(); }}>
                                                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7" /></svg>
                                             </button>
                                         </div></td>
@@ -523,7 +641,7 @@ function App() {
                         <div className="retention-grid">{(["keepLast", "keepDaily", "keepWeekly", "keepMonthly"] as const).map((key, i) => <label key={key}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={profile.maintenance![key]} onChange={e => update("maintenance", { ...profile.maintenance!, [key]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) })} /></label>)}</div>
                         <p className="result-warning">Automatic retention deletes snapshots outside this policy; pruning reclaims their unused storage. Keep at least one retention count above zero.</p>
                     </>}
-                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><label className="checkbox"><input type="checkbox" role="switch" checked={readData} onChange={e => setReadData(e.target.checked)} /> Read and verify all stored data</label><button onClick={() => void run("check", { readData })}>Run integrity check</button></section><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setBrowserOpen(false); setStats(null); setConnected(false); } }}>Apply retention</button></div></section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" onClick={() => { if (window.prompt("Permanently reclaim unused data? Type PRUNE to continue.") === "PRUNE") void run("prune", { confirmation: "PRUNE" }); }}>Prune repository</button></section></>}
+                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><label className="checkbox"><input type="checkbox" role="switch" checked={readData} onChange={e => setReadData(e.target.checked)} /> Read and verify all stored data</label><button onClick={() => void run("check", { readData })}>Run integrity check</button>{actionFeedback("check")}</section><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setBrowserOpen(false); setStats(null); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
             </fieldset>
             {tab === "Logs" && <>
                 <section className="card output-card"><h2>Operation output</h2>

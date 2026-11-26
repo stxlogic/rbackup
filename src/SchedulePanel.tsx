@@ -18,8 +18,8 @@ export default function SchedulePanel({ profile, busy, beforeSave, showLogs, ope
     const [error, setError] = useState("");
     const [showPasswordWarning, setShowPasswordWarning] = useState(false);
     const desktop = isTauri();
-    const missingPasswordFile = !profile.passwordFile.trim();
-    const passwordWarningVisible = showPasswordWarning && missingPasswordFile;
+    const missingRepositoryCredential = !profile.passwordFile.trim() && !profile.noPassword;
+    const passwordWarningVisible = showPasswordWarning && missingRepositoryCredential;
 
     useEffect(() => {
         if (!desktop) return;
@@ -74,7 +74,7 @@ export default function SchedulePanel({ profile, busy, beforeSave, showLogs, ope
         });
     }
     function toggleSchedule(enabled: boolean) {
-        if (enabled && missingPasswordFile) {
+        if (enabled && missingRepositoryCredential) {
             setShowPasswordWarning(true);
             return;
         }
@@ -103,7 +103,7 @@ export default function SchedulePanel({ profile, busy, beforeSave, showLogs, ope
         {status && !status.available && <div className="banner">The system scheduler is unavailable. Manual backups remain available.<p>{status.reason}</p></div>}
         <fieldset className="workspace" disabled={!loaded || !status?.available || busy || cancelling}>
             <label className="checkbox"><input type="checkbox" role="switch" checked={schedule.enabled} aria-describedby={passwordWarningVisible ? "schedule-password-hint" : undefined} disabled={!schedule.enabled && schedule.frequency === "weekly" && !schedule.weekdays.length} onChange={e => toggleSchedule(e.target.checked)} />Enable scheduled backups</label>
-            {passwordWarningVisible && <p id="schedule-password-hint" className="banner" role="alert">Scheduled backups need a password file. Open <strong>Repository</strong> to create one or enter the path to an existing file.</p>}
+            {passwordWarningVisible && <p id="schedule-password-hint" className="banner" role="alert">Open <strong>Repository</strong> and test the connection before enabling scheduled backups.</p>}
             <div className="form-grid"><label>Frequency<select value={schedule.frequency} onChange={e => save({ ...schedule, frequency: e.target.value as Schedule["frequency"], weekdays: schedule.weekdays.length ? schedule.weekdays : [0] })}><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label><label>Local time<input type="time" required value={timeDraft ?? schedule.time}
                 onChange={e => setTimeDraft(e.target.value)}
                 onBlur={e => {

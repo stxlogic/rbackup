@@ -32,6 +32,10 @@ pub struct Profile {
     pub name: String,
     pub repository: String,
     pub password_file: String,
+    #[serde(default)]
+    pub no_password: bool,
+    #[serde(default)]
+    pub managed_password: bool,
     pub sources: String,
     pub excludes: String,
     pub tags: String,
@@ -333,16 +337,19 @@ fn split(value: &str) -> Vec<String> {
         .collect()
 }
 fn request(profile: &Profile) -> Result<restic::Request, String> {
-    serde_json::from_value(serde_json::json!({"repository": profile.repository, "password":"", "passwordFile":profile.password_file,
+    serde_json::from_value(serde_json::json!({"repository": profile.repository, "password":"", "passwordFile":profile.password_file, "noPassword":profile.no_password, "managedPassword":profile.managed_password,
         "operation":"backup", "paths":split(&profile.sources), "excludes":split(&profile.excludes), "tags":split(&profile.tags), "maintenance":profile.maintenance})).map_err(|e| e.to_string())
 }
 fn validate_backup(profile: &Profile) -> Result<(), String> {
     validate_id(&profile.id)?;
-    let password = Path::new(&profile.password_file);
-    if !password.is_absolute() || !password.is_file() {
-        return Err("Scheduling requires an existing absolute password-file path.".into());
+    if !profile.no_password {
+        let password = Path::new(&profile.password_file);
+        if !password.is_absolute() || !password.is_file() {
+            return Err("Test the repository connection before enabling scheduled backups.".into());
+        }
+        fs::File::open(password)
+            .map_err(|e| format!("Cannot read saved repository credential: {e}"))?;
     }
-    fs::File::open(password).map_err(|e| format!("Cannot read password file: {e}"))?;
     restic::arguments(&request(profile)?)?;
     if Path::new(&profile.repository).is_absolute()
         && !Path::new(&profile.repository).join("config").is_file()
@@ -849,6 +856,20 @@ fn run_job(id: &str) -> Result<i32, String> {
 mod tests {
     use super::*;
     #[test]
+    fn scheduled_backups_use_verified_passwordless_mode() {
+        let sources = std::env::temp_dir().to_str().unwrap().to_owned();
+        let profile: Profile = serde_json::from_value(serde_json::json!({
+            "id": "test", "name": "Passwordless", "repository": "sftp:test:/backup",
+            "passwordFile": "", "noPassword": true, "sources": sources, "excludes": "", "tags": ""
+        }))
+        .unwrap();
+        validate_backup(&profile).unwrap();
+        let args = restic::arguments(&request(&profile).unwrap()).unwrap();
+        assert!(args.iter().any(|arg| arg == "--insecure-no-password"));
+        assert!(!args.iter().any(|arg| arg == "--password-file"));
+    }
+
+    #[test]
     fn validates_calendar_and_quotes_unit_arguments() {
         let mut schedule = Schedule::default();
         assert_eq!(calendar(&schedule).unwrap(), "*-*-* 03:00:00");
@@ -943,6 +964,8 @@ mod tests {
                 name: "test".into(),
                 repository: home.join("repository").to_str().unwrap().into(),
                 password_file: home.join("password").to_str().unwrap().into(),
+                no_password: false,
+                managed_password: false,
                 sources: home.join("source").to_str().unwrap().into(),
                 excludes: "*.tmp".into(),
                 maintenance: None,

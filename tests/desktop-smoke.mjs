@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -78,8 +78,15 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await command(`/element/${elements[0][elementKey]}/click`, "POST", {});
     };
     const button = name => click("xpath", `//main//button[starts-with(normalize-space(.), "${name}") and not(@disabled)]`);
+    const fill = async (label, text) => {
+        const input = await command("/element", "POST", { using: "xpath", value: `//label[starts-with(normalize-space(.), "${label}")]/input` });
+        await command(`/element/${input[elementKey]}/clear`, "POST", {});
+        await command(`/element/${input[elementKey]}/value`, "POST", { text });
+    };
+    const connectRepository = () => click("xpath", '//section//button[normalize-space(.)="Connect repository" and not(@disabled)]');
+    const dialogButton = name => click("xpath", `//dialog[@open]//button[normalize-space(.)="${name}"]`);
     const nav = name => click("xpath", `//aside[contains(@class,"desktop-sidebar")]//button[contains(normalize-space(.), "${name}")]`);
-    const status = text => waitFor(text, () => execute('return document.querySelector("main .status.visible")?.textContent.includes(arguments[0])', text));
+    const status = text => waitFor(text, () => execute('return Array.from(document.querySelectorAll("main .action-feedback")).some(el => el.textContent.includes(arguments[0]))', text));
 
     try {
         await Promise.race([
@@ -96,7 +103,7 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
             id: "desktop-smoke", name: "Desktop smoke", repository, passwordFile, sources: source, excludes: "", tags: "",
         });
         await command("/refresh", "POST", {});
-        await status("Repository connected.");
+        await waitFor("repository reconnect", () => execute('return document.querySelector(".connection")?.textContent.includes("Repository connected")'));
         await nav("Backup");
         await button("Preview backup");
         await status("No snapshot was created.");
@@ -123,6 +130,55 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await waitFor("verified restore", () => execute('return !!document.querySelector(".browser-restore .result-success")'));
         assert.equal(await readFile(join(destination, selectedFile.slice(1)), "utf8"), "desktop smoke test bytes\n");
         await assert.rejects(readFile(join(destination, otherFile.slice(1))), { code: "ENOENT" });
+        await dialogButton("Close ✕");
+        await nav("Repository");
+        await fill("Repository password", "wrong password");
+        await connectRepository();
+        await status("could not be opened with this password");
+        assert.equal(await execute('return JSON.parse(localStorage.getItem("restic-profiles"))[0].passwordFile'), passwordFile);
+        await fill("Repository password", "disposable test password");
+        await connectRepository();
+        await status("Repository connected.");
+        const verified = await execute('return JSON.parse(localStorage.getItem("restic-profiles"))[0]');
+        assert.equal(verified.managedPassword, true);
+        assert.notEqual(verified.passwordFile, passwordFile);
+        assert.equal(await readFile(verified.passwordFile, "utf8"), "disposable test password");
+
+        await button("+ New repository");
+        const emptyRepository = join(fixture, "passwordless");
+        await fill("Repository location", emptyRepository);
+        await connectRepository();
+        await dialogButton("Cancel");
+        await assert.rejects(readFile(join(emptyRepository, "config")), { code: "ENOENT" });
+        await connectRepository();
+        await dialogButton("Create without a password");
+        await status("Repository created and connected.");
+        assert.equal(await execute('return JSON.parse(localStorage.getItem("restic-profiles")).at(-1).noPassword'), true);
+        await command("/refresh", "POST", {});
+        await waitFor("repository reconnect", () => execute('return document.querySelector(".connection")?.textContent.includes("Repository connected")'));
+
+        await button("+ New repository");
+        const protectedRepository = join(fixture, "protected");
+        await fill("Repository location", protectedRepository);
+        await fill("Repository password", "  keep surrounding spaces  ");
+        const managedDirectory = join(fixture, ".local", "share", "tauri-backup-manager", "passwords");
+        const movedDirectory = `${managedDirectory}-saved`;
+        await rename(managedDirectory, movedDirectory);
+        try {
+            await writeFile(managedDirectory, "block credential storage");
+            await connectRepository();
+            await dialogButton("Create repository");
+            await status("Could not create password directory");
+            await assert.rejects(readFile(join(protectedRepository, "config")), { code: "ENOENT" });
+        } finally {
+            await rm(managedDirectory);
+            await rename(movedDirectory, managedDirectory);
+        }
+        await connectRepository();
+        await dialogButton("Create repository");
+        await status("Repository created and connected.");
+        await command("/refresh", "POST", {});
+        await waitFor("repository reconnect", () => execute('return document.querySelector(".connection")?.textContent.includes("Repository connected")'));
     } finally {
         if (session) await command("", "DELETE").catch(() => {});
         driver.kill();

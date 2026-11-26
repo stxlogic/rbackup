@@ -6,6 +6,8 @@ export type Profile = {
   name: string;
   repository: string;
   passwordFile: string;
+  noPassword?: boolean;
+  managedPassword?: boolean;
   sources: string;
   excludes: string;
   tags: string;

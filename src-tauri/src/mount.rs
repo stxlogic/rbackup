@@ -101,7 +101,7 @@ fn mount_command(request: &Request) -> Result<std::process::Command, String> {
     args.truncate(args.len() - 3); // Remove ls, snapshot and directory.
     args.retain(|arg| arg != "--json");
     args.extend(["mount".into(), "--path-template".into(), "ids/%I".into()]);
-    let mut command = restic::command(&request, &args, Path::new("restic"));
+    let mut command = restic::command(&request, &args, Path::new("restic"))?;
     // An empty --host still filters snapshots in some restic versions. Remove
     // the inherited default instead so every snapshot remains accessible.
     command.env_remove("RESTIC_HOST");

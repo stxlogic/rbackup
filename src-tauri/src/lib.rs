@@ -161,6 +161,22 @@ async fn create_password_file(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn remove_password_files(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+    #[cfg(windows)]
+    let base = app.path().local_data_dir().map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
+    let base = app.path().home_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        for path in paths {
+            password_file::remove_managed(&base, std::path::Path::new(&path))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Pick a local repository directory without granting webview filesystem permissions.
 #[tauri::command]
 async fn browse_repository(window: tauri::Window) -> Result<Option<String>, String> {
@@ -212,6 +228,7 @@ pub fn run() {
             snapshot_mount_entries,
             run_restic,
             create_password_file,
+            remove_password_files,
             browse_repository,
             cancel_restic,
             scheduler_action

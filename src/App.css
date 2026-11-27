@@ -77,7 +77,8 @@ button:focus-visible {
 
 .result-progress { color: var(--status-progress); }
 
-.snapshot-history-list { max-height: min(42vh, 360px); overflow: auto; scrollbar-gutter: stable; }
+:root { --snapshot-list-height: min(42vh, 360px); }
+.snapshot-history-list { max-height: var(--snapshot-list-height); overflow: auto; scrollbar-gutter: stable; }
 .snapshot-history-list th { position: sticky; top: 0; z-index: 1; }
 .restore-heading { scroll-margin-top: 20px; }
 .snapshot-history-list:focus-visible, .restore-heading:focus-visible { outline: 3px solid #a7a7a7; outline-offset: 3px; }
@@ -129,12 +130,15 @@ body { overflow: hidden; }
 .browser-heading .actions { margin: 0; }
 .browser-toolbar { display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #ddd; }
 .browser-files { flex: 1; min-height: 100px; overflow: auto; margin: 0 24px; border: 1px solid #ddd; border-radius: 8px; background: white; scrollbar-gutter: stable; }
-.browser-restore { display: flex; align-items: end; gap: 16px; flex-wrap: wrap; padding: 18px 24px; border-top: 1px solid #ddd; margin-top: 12px; }
+.browser-search { display: flex; flex: 1 1 230px; gap: 8px; min-width: 0; }
+.browser-search input { flex: 1; width: 0; }
+.browser-search-results { margin: 12px 24px; }
+.browser-search-results .file-list { max-height: 180px; overflow-wrap: anywhere; }
+.browser-restore { display: flex; align-items: start; gap: 16px; flex-wrap: wrap; padding: 18px 24px; border-top: 1px solid #ddd; margin-top: 12px; }
 .browser-restore > div { flex: 1; min-width: 200px; }
 .browser-restore code { display: block; overflow-wrap: anywhere; margin-top: 6px; font-size: 12px; }
 .browser-restore p { font-size: 11px; margin-bottom: 0; }
-.browser-restore > label { flex: 1; min-width: 200px; }
-.browser-restore > p { width: 100%; }
+.restore-actions > .primary { margin-top: 12px; }
 .snapshot-browser > .result-error { padding: 0 24px; white-space: pre-wrap; }
 .mount-status { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px; margin: 12px 0; border: 1px solid var(--status-border, #ccc); border-radius: 8px; font-size: 12px; }
 .mount-status > code { flex: 1; overflow-wrap: anywhere; }
@@ -156,12 +160,11 @@ body { overflow: hidden; }
 .tree-toggle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 24px; width: 24px; min-height: 34px; padding: 0; border: 0; background: transparent; }
 .tree-name { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 120px; border: 0; background: transparent; text-align: left; padding: 9px 0; font-size: 12px; overflow-wrap: anywhere; }
 /* Tree controls share the row highlight instead of the app's button surfaces. */
-:root .snapshot-browser .tree-row :is(.tree-toggle, .tree-name) { background: transparent; color: inherit; border: 0; border-radius: 0; box-shadow: none; }
+:root .snapshot-browser-page .tree-row :is(.tree-toggle, .tree-name) { background: transparent; color: inherit; border: 0; border-radius: 0; box-shadow: none; }
 .tree-size { width: 85px; flex-shrink: 0; color: #777; font-size: 11px; }
 .tree-modified { width: 160px; flex-shrink: 0; color: #777; font-size: 11px; }
 .tree-message { padding: 10px 24px; font-size: 12px; color: #777; }
 .tree-message button { margin-left: 12px; }
-.browser-toolbar > p { flex: 1; margin: 0; }
 .tree-selection-summary { max-height: 80px; overflow: auto; }
 .mounted-path { display: flex; align-items: end; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #ddd; }
 .mounted-path label { flex: 1; min-width: 0; }
@@ -223,9 +226,7 @@ button:not(.workflow):not(.tree-name) { white-space: nowrap; }
   .mount-status > code { flex-basis: 100%; }
   .browser-heading > div { min-width: 0; }
   .browser-toolbar { flex-wrap: wrap; }
-  .browser-toolbar > p { flex-basis: 100%; }
-  .browser-restore > div, .browser-restore > label { flex-basis: 100%; min-width: 0; }
-  .browser-restore > .primary { width: 100%; }
+  .browser-restore > div { flex-basis: 100%; min-width: 0; }
 }
 @media (max-width: 480px) {
   .metrics { grid-template-columns: minmax(0, 1fr); }
@@ -323,3 +324,9 @@ button:not(.workflow):not(.tree-name) { white-space: nowrap; }
 @media (max-width: 720px) { .snapshot-search-content { padding-inline: 12px; } }
 
 .snapshot-search-progress { display: block; width: 100%; height: 8px; margin-top: 8px; accent-color: currentColor; }
+
+.breadcrumb button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; }
+.breadcrumb strong { font-weight: 600; }
+.snapshot-browser-page { padding: 0; }
+.snapshot-browser-page .browser-files { min-height: var(--snapshot-list-height); max-height: 55dvh; margin-top: 12px; }
+.snapshot-browser-page > .result-error { padding-inline: 24px; white-space: pre-wrap; }

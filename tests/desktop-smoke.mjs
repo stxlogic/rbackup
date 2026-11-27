@@ -119,6 +119,16 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await rm(selectedFile);
         await rm(otherFile);
         await nav("Snapshots");
+        const filter = await command("/element", "POST", { using: "css selector", value: 'input[aria-label="Filter snapshots"]' });
+        await command(`/element/${filter[elementKey]}/value`, "POST", { text: source });
+        await click("css selector", 'button[title="Browse / restore"]');
+        await waitFor("Browse workspace", () => execute(`
+            return document.querySelector(".breadcrumb").textContent.replace(/\\s+/g, " ").trim() === "Workspace / Snapshots / Browse"
+                && !!document.querySelector(".main-content .snapshot-browser-page")
+                && document.activeElement === document.querySelector("h1");
+        `));
+        await click("css selector", ".breadcrumb button");
+        assert.equal(await execute('return document.querySelector(".snapshot-filter input").value'), source);
         await click("css selector", 'button[title="Browse / restore"]');
         for (const path of source.slice(1).split("/").map((_, i, parts) => "/" + parts.slice(0, i + 1).join("/"))) {
             await click("css selector", `[data-tree-path="${path}"][aria-expanded="false"] > .tree-row .tree-toggle`);
@@ -126,11 +136,11 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await click("css selector", `[data-tree-path="${selectedFile}"] > .tree-row input[type="checkbox"]`);
         const input = await command("/element", "POST", { using: "css selector", value: ".browser-restore input" });
         await command(`/element/${input[elementKey]}/value`, "POST", { text: destination });
-        await click("xpath", '//dialog//button[normalize-space(.)="Restore selected" and not(@disabled)]');
-        await waitFor("verified restore", () => execute('return !!document.querySelector(".browser-restore .result-success")'));
+        await button("Restore selected");
+        await waitFor("verified restore", () => execute('return !!document.querySelector(".browser-restore .status-success")'));
         assert.equal(await readFile(join(destination, selectedFile.slice(1)), "utf8"), "desktop smoke test bytes\n");
         await assert.rejects(readFile(join(destination, otherFile.slice(1))), { code: "ENOENT" });
-        await dialogButton("Close ✕");
+        await click("css selector", ".breadcrumb button");
         await nav("Repository");
         await fill("Repository password", "wrong password");
         await connectRepository();

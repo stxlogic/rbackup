@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import FolderIcon from "./FolderIcon";
-import type { Entry, Snapshot } from "./SnapshotBrowser";
+import type { SearchResult, Snapshot } from "./SnapshotBrowser";
 
 type Scope = "one" | "selected" | "all";
-export type SearchResult = { matches: Entry[]; truncated: boolean };
 
-export default function SnapshotSearch({ snapshots, initialSnapshot, visible, close, disabled, search, setSearching, cancel, open }: {
+export default function SnapshotSearch({ snapshots, visible, close, disabled, search, setSearching, cancel, open }: {
     snapshots: Snapshot[];
-    initialSnapshot: string;
     visible: boolean;
     close: () => void;
     disabled: boolean;
@@ -25,7 +23,7 @@ export default function SnapshotSearch({ snapshots, initialSnapshot, visible, cl
     }, [visible]);
 
     const [scope, setScope] = useState<Scope>("one");
-    const [ids, setIds] = useState<string[]>(initialSnapshot ? [initialSnapshot] : []);
+    const [ids, setIds] = useState<string[]>([]);
     const [pattern, setPattern] = useState("");
     const [useRegex, setUseRegex] = useState(false);
     const [fullPath, setFullPath] = useState(false);

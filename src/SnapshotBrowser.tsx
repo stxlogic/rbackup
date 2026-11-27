@@ -12,8 +12,10 @@ function SelectionBox({ checked, partial, label, disabled, toggle }: { checked: 
   return <input ref={input} type="checkbox" tabIndex={-1} checked={checked} aria-label={label} disabled={disabled} onChange={toggle} />;
 }
 
-export default function SnapshotBrowser({ snapshot, loadDirectory, restore, busy, mount, mountBusy, mountedPath, mountError, unmount, cancel, cancelling, close }: {
+export default function SnapshotBrowser({ snapshot, initialPath, onSearch, loadDirectory, restore, busy, mount, mountBusy, mountedPath, mountError, unmount, cancel, cancelling, close }: {
   snapshot: Snapshot;
+  initialPath: string;
+  onSearch: () => void;
   loadDirectory: (snapshot: string, directory: string) => Promise<Entry[]>;
   restore: (paths: string[], destination: string) => Promise<boolean>;
   busy: boolean;
@@ -38,7 +40,7 @@ export default function SnapshotBrowser({ snapshot, loadDirectory, restore, busy
   const [loading, setLoading] = useState(new Set<string>());
   const [errors, setErrors] = useState(new Map<string, string>());
   const [shown, setShown] = useState(new Map<string, number>());
-  const [selection, setSelection] = useState(new Set<string>());
+  const [selection, setSelection] = useState(() => new Set(initialPath ? [initialPath] : []));
   const [target, setTarget] = useState("");
   const [error, setError] = useState("");
   const [restored, setRestored] = useState(false);
@@ -140,7 +142,7 @@ export default function SnapshotBrowser({ snapshot, loadDirectory, restore, busy
   return <dialog ref={dialog} className="snapshot-browser" aria-labelledby="browser-title" onCancel={event => { event.preventDefault(); if (!locked) close(); }}>
     <div className="browser-heading"><div><h2 id="browser-title">{mountedPath ? "Mounted snapshot" : "Snapshot browser"} <code>{snapshot.short_id || snapshot.id.slice(0, 8)}</code></h2><p>{snapshot.hostname}{snapshot.time ? ` · ${new Date(snapshot.time).toLocaleString()}` : ""}</p></div><div className="actions">{!mountedPath && <button disabled={locked || !!loading.size} onClick={mount}>{mountBusy ? "Mounting…" : "Mount snapshot"}</button>}{unmount && <button disabled={locked || !!loading.size} onClick={unmount}>Unmount</button>}<button disabled={locked} onClick={close}>Close ✕</button></div></div>
     {mountedPath && <div className="mounted-path"><label>Mounted snapshot path<input readOnly value={mountedPath} onFocus={event => event.target.select()} /></label><button onClick={() => { void (navigator.clipboard?.writeText(mountedPath) || Promise.reject()).catch(() => setError("Select the mounted path above and copy it with Ctrl+C.")); }}>Copy path</button></div>}
-    <div className="browser-toolbar"><p>Expand folders and check the files or folders to recover. Selecting a folder includes its contents.</p><button disabled={locked} onClick={() => setExpanded(new Set())}>Collapse all</button><button disabled={locked || !selection.size} onClick={() => { setSelection(new Set()); setRestored(false); }}>Clear selection</button></div>
+    <div className="browser-toolbar"><p>Expand folders and check the files or folders to recover. Selecting a folder includes its contents.</p><button disabled={locked || !!loading.size} onClick={onSearch}>Search files</button><button disabled={locked} onClick={() => setExpanded(new Set())}>Collapse all</button><button disabled={locked || !selection.size} onClick={() => { setSelection(new Set()); setRestored(false); }}>Clear selection</button></div>
     {mountError && <p role="alert" className="result-error">{mountError}</p>}{error && <p role="alert" className="result-error">{error}</p>}
     <div className="browser-files tree-files"><ul ref={tree} role="tree" aria-label={mountedPath ? "Mounted snapshot files" : "Snapshot files"} aria-multiselectable="true">{renderNode({ path: "/", type: "dir" }, 0)}</ul></div>
     <section className="browser-restore" aria-label="Restore selection"><div><strong>{selection.has("/") ? "Entire snapshot selected" : `${selection.size} file${selection.size === 1 ? "" : "s"} / folder${selection.size === 1 ? "" : "s"} selected`}</strong><p>Original paths are preserved in a new or empty destination. Restored files are verified.</p><div className="tree-selection-summary">{[...selection].map(path => <code key={path}>{path}</code>)}</div></div><label>Restore destination<input value={target} disabled={locked} onChange={event => { setTarget(event.target.value); setRestored(false); }} placeholder="/home/you/Recovered" /></label><button className="primary" disabled={locked || !!loading.size || !selection.size || !target.trim()} onClick={() => void doRestore()}>{restoring ? "Restoring…" : "Restore selected"}</button>{restoring && <button disabled={cancelling} onClick={cancel}>{cancelling ? "Cancelling…" : "Cancel restore"}</button>}{restored && <p role="status" className="result-success">Restore completed and verified.</p>}</section>

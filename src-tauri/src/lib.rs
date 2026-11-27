@@ -95,8 +95,8 @@ async fn run_restic(request: restic::Request) -> Result<restic::Output, String> 
 
 /// Request cancellation without blocking the IPC thread on the running operation.
 #[tauri::command]
-fn cancel_restic() -> Result<(), String> {
-    restic::cancel()
+fn cancel_restic(search_only: Option<bool>) -> Result<bool, String> {
+    restic::cancel(search_only.unwrap_or(false))
 }
 
 #[tauri::command]

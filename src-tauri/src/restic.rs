@@ -6,16 +6,19 @@ use std::sync::{
 
 pub static SIGNAL_CANCELLED: AtomicBool = AtomicBool::new(false);
 
-static CANCELLATION: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+static CANCELLATION: Mutex<Option<(Arc<AtomicBool>, bool)>> = Mutex::new(None);
 
 /// Request cancellation of the current app-owned operation, including lock cleanup.
 /// Does not signal unrelated restic processes or operations from earlier app instances.
-pub fn cancel() -> Result<(), String> {
+pub fn cancel(search_only: bool) -> Result<bool, String> {
     let state = CANCELLATION.lock().map_err(|e| e.to_string())?;
-    if let Some(cancelled) = state.as_ref() {
+    if let Some((cancelled, is_search)) = state.as_ref()
+        && (!search_only || *is_search)
+    {
         cancelled.store(true, Ordering::SeqCst);
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 use std::{
     path::Path,
@@ -57,6 +60,12 @@ pub struct Request {
     /// Absolute snapshot directory to browse; empty means the snapshot root.
     #[serde(default)]
     pub directory: String,
+    #[serde(default)]
+    pub search_pattern: String,
+    #[serde(default)]
+    pub literal_search: bool,
+    #[serde(default)]
+    pub match_full_path: bool,
     #[serde(default)]
     pub target: String,
     #[serde(default)]
@@ -121,7 +130,7 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     if r.no_password {
         a.push("--insecure-no-password".into());
     }
-    if r.operation == "probe" {
+    if matches!(r.operation.as_str(), "probe" | "search_snapshot") {
         a.push("--no-lock".into());
     }
     if r.managed_password && r.password_file.is_empty() {
@@ -142,6 +151,7 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     let command = match r.operation.as_str() {
         "forget_snapshot" => "forget",
         "probe" => "snapshots",
+        "search_snapshot" => "ls",
         operation => operation,
     };
     a.push(command.into());
@@ -167,6 +177,10 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
             }
             a.push("--".into());
             a.extend(r.paths.clone());
+        }
+        "search_snapshot" => {
+            snapshot(&r.snapshot)?;
+            a.push(r.snapshot.clone());
         }
         "ls" => {
             snapshot(&r.snapshot)?;
@@ -298,12 +312,13 @@ pub fn execute(r: Request) -> Result<Output, String> {
         .try_lock()
         .map_err(|_| "Another restic operation is running.".to_string())?;
     let cancelled = Arc::new(AtomicBool::new(false));
-    *CANCELLATION.lock().map_err(|e| e.to_string())? = Some(cancelled.clone());
+    *CANCELLATION.lock().map_err(|e| e.to_string())? =
+        Some((cancelled.clone(), r.operation == "search_snapshot"));
     let result = (|| {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let _process_lock =
             crate::coordination::acquire(&crate::scheduler::operation_lock()?, false, &cancelled)?;
-        execute_with(&r, |request, args| {
+        execute_cancellable(&r, &cancelled, |request, args| {
             run_command(request, args, &cancelled, Path::new("restic"))
         })
     })();
@@ -311,13 +326,82 @@ pub fn execute(r: Request) -> Result<Output, String> {
     result
 }
 
+/// Filter JSON lines from a full snapshot listing and bound the response sent to the UI.
+fn search_matches(
+    listing: &str,
+    pattern: &regex::Regex,
+    match_full_path: bool,
+    cancelled: &AtomicBool,
+) -> Result<Option<String>, String> {
+    const LIMIT: usize = 500;
+    let mut matches = Vec::new();
+    let mut truncated = false;
+    for line in listing.lines().filter(|line| !line.trim().is_empty()) {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let entry: serde_json::Value = serde_json::from_str(line)
+            .map_err(|error| format!("Could not read snapshot listing: {error}"))?;
+        if entry["struct_type"] != "node" {
+            continue;
+        }
+        let path = entry["path"]
+            .as_str()
+            .ok_or("Snapshot entry is missing its path.")?;
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if pattern.is_match(if match_full_path { path } else { name }) {
+            if matches.len() == LIMIT {
+                truncated = true;
+                break;
+            }
+            matches.push(entry);
+        }
+    }
+    Ok(Some(
+        serde_json::json!({ "matches": matches, "truncated": truncated }).to_string(),
+    ))
+}
+
 /// Validate before modifying the repository, then remove only locks restic considers stale.
 /// Skip cleanup for initialization, version queries, probes and read-only directory listings; abort if cleanup fails.
 pub(crate) fn execute_with(
     r: &Request,
+    run: impl FnMut(&Request, Vec<String>) -> Result<Output, String>,
+) -> Result<Output, String> {
+    execute_cancellable(r, &AtomicBool::new(false), run)
+}
+
+fn execute_cancellable(
+    r: &Request,
+    cancelled: &AtomicBool,
     mut run: impl FnMut(&Request, Vec<String>) -> Result<Output, String>,
 ) -> Result<Output, String> {
     let args = arguments(r)?;
+    if r.operation == "search_snapshot" {
+        if r.search_pattern.is_empty() || r.search_pattern.len() > 4096 {
+            return Err("Enter a search pattern of at most 4096 bytes.".into());
+        }
+        let expression = if r.literal_search {
+            regex::escape(&r.search_pattern)
+        } else {
+            r.search_pattern.clone()
+        };
+        let pattern = regex::RegexBuilder::new(&expression)
+            .case_insensitive(r.literal_search)
+            .build()
+            .map_err(|error| format!("Invalid regular expression: {error}"))?;
+        let mut result = run(r, args)?;
+        if result.code == 0 {
+            match search_matches(&result.stdout, &pattern, r.match_full_path, cancelled)? {
+                Some(matches) => result.stdout = matches,
+                None => {
+                    result.stdout.clear();
+                    result.code = 130;
+                }
+            }
+        }
+        return Ok(result);
+    }
     let mut maintenance = Vec::new();
     if r.operation == "backup"
         && !r.dry_run
@@ -395,7 +479,7 @@ pub(crate) fn run_command(
     executable: &Path,
 ) -> Result<Output, String> {
     let command = command(r, &args, executable)?;
-    let mut result = capture_command(command, cancelled)?;
+    let mut result = capture_command(command, cancelled, r.operation == "search_snapshot")?;
     if !r.password_file.is_empty() {
         if result.code != 0 {
             result.stdout = crate::password_file::redact_path(&result.stdout, &r.password_file);
@@ -472,9 +556,13 @@ pub(crate) fn command(r: &Request, args: &[String], executable: &Path) -> Result
     Ok(command)
 }
 
-/// Drain both output pipes while polling for cancellation. On Unix, interrupt restic
-/// so it can release its lock; force termination after ten seconds if it does not exit.
-fn capture_command(mut command: Command, cancelled: &AtomicBool) -> Result<Output, String> {
+/// Drain both output pipes while polling for cancellation. Terminate read-only search
+/// immediately. On Unix, give other operations ten seconds to release their locks.
+fn capture_command(
+    mut command: Command,
+    cancelled: &AtomicBool,
+    read_only_search: bool,
+) -> Result<Output, String> {
     use std::{
         io::Read,
         thread,
@@ -494,6 +582,11 @@ fn capture_command(mut command: Command, cancelled: &AtomicBool) -> Result<Outpu
         // Restic is a console executable, but all interaction belongs in the desktop UI.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    if read_only_search {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
     }
     let mut child = command
         .stdout(Stdio::piped())
@@ -528,12 +621,19 @@ fn capture_command(mut command: Command, cancelled: &AtomicBool) -> Result<Outpu
                 #[cfg(unix)]
                 // SAFETY: child is still owned and unreaped, so its PID cannot be reused.
                 unsafe {
-                    libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+                    let pid = child.id() as libc::pid_t;
+                    if read_only_search {
+                        libc::kill(-pid, libc::SIGKILL);
+                    } else {
+                        libc::kill(pid, libc::SIGINT);
+                    }
                 }
                 #[cfg(not(unix))]
                 let _ = child.kill();
                 interrupted = Some(Instant::now());
-            } else if interrupted.is_some_and(|time| time.elapsed() >= Duration::from_secs(10)) {
+            } else if read_only_search
+                || interrupted.is_some_and(|time| time.elapsed() >= Duration::from_secs(10))
+            {
                 let _ = child.kill();
             }
         }
@@ -590,20 +690,106 @@ mod tests {
     }
     #[cfg(unix)]
     #[test]
+    fn searches_snapshot_by_name_or_path_without_unlocking() {
+        let mut r = request(Path::new("/unused"), "search_snapshot");
+        r.snapshot = "abcdef12".into();
+        r.search_pattern = "^report".into();
+        let listing = r#"{"struct_type":"snapshot"}
+{"struct_type":"node","path":"/docs/report.pdf"}
+{"struct_type":"node","path":"/reports/notes.txt"}
+{"struct_type":"node","type":"dir","path":"/archive/Project [2026]"}"#;
+        let run = |request: &Request| {
+            execute_with(request, |step, args| {
+                assert_eq!(step.operation, "search_snapshot");
+                assert!(args.ends_with(&["ls".into(), "abcdef12".into()]));
+                assert!(args.iter().any(|arg| arg == "--no-lock"));
+                Ok(Output {
+                    stdout: listing.into(),
+                    stderr: String::new(),
+                    code: 0,
+                    interrupted_maintenance: None,
+                })
+            })
+        };
+        let names: serde_json::Value = serde_json::from_str(&run(&r).unwrap().stdout).unwrap();
+        assert_eq!(names["matches"][0]["path"], "/docs/report.pdf");
+        assert_eq!(names["matches"].as_array().unwrap().len(), 1);
+
+        r.match_full_path = true;
+        r.search_pattern = "^/reports/".into();
+        let paths: serde_json::Value = serde_json::from_str(&run(&r).unwrap().stdout).unwrap();
+        assert_eq!(paths["matches"][0]["path"], "/reports/notes.txt");
+
+        r.literal_search = true;
+        r.match_full_path = false;
+        r.search_pattern = "project [".into();
+        let folders: serde_json::Value = serde_json::from_str(&run(&r).unwrap().stdout).unwrap();
+        assert_eq!(folders["matches"][0]["path"], "/archive/Project [2026]");
+
+        r.literal_search = false;
+        r.search_pattern = "[".into();
+        let error = execute_with(&r, |_, _| panic!("invalid regex started Restic"))
+            .err()
+            .unwrap();
+        assert!(error.starts_with("Invalid regular expression"));
+    }
+
+    #[test]
+    fn cancelled_snapshot_search_discards_the_listing() {
+        let mut r = request(Path::new("/unused"), "search_snapshot");
+        r.snapshot = "abcdef12".into();
+        r.search_pattern = "report".into();
+        let cancelled = AtomicBool::new(false);
+        let result = execute_cancellable(&r, &cancelled, |_, _| {
+            cancelled.store(true, Ordering::SeqCst);
+            Ok(Output {
+                stdout: r#"{"struct_type":"node","path":"/report.pdf"}"#.into(),
+                stderr: String::new(),
+                code: 0,
+                interrupted_maintenance: None,
+            })
+        })
+        .unwrap();
+        assert_eq!(result.code, 130);
+        assert!(result.stdout.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_read_only_search_reaps_its_process_group() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let trigger = cancelled.clone();
+        let started = Instant::now();
+        let worker = thread::spawn(move || {
+            let mut command = Command::new("sh");
+            command.args(["-c", "trap '' INT; sleep 30 & wait"]);
+            capture_command(command, &trigger, true).unwrap()
+        });
+        thread::sleep(Duration::from_millis(200));
+        cancelled.store(true, Ordering::SeqCst);
+        assert_eq!(worker.join().unwrap().code, 130);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
     fn cancels_and_reaps_a_running_process() {
         let cancelled = Arc::new(AtomicBool::new(false));
         let trigger = cancelled.clone();
         let thread = std::thread::spawn(move || {
             let mut command = Command::new("sh");
             command.args(["-c", "echo started; exec sleep 30"]);
-            capture_command(command, &trigger).unwrap()
+            capture_command(command, &trigger, false).unwrap()
         });
         std::thread::sleep(std::time::Duration::from_millis(300));
         cancelled.store(true, Ordering::SeqCst);
         let result = thread.join().unwrap();
         assert_eq!(result.code, 130);
         assert!(result.stdout.contains("started"));
-        let result = capture_command(Command::new("true"), &AtomicBool::new(false)).unwrap();
+        let result = capture_command(Command::new("true"), &AtomicBool::new(false), false).unwrap();
         assert_eq!(result.code, 0);
     }
 
@@ -1283,6 +1469,40 @@ mod tests {
         assert_eq!(run(&typed).code, 12);
         typed.password = "  exact password  ".into();
         assert_eq!(run(&typed).code, 0);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires restic on PATH; uses a disposable repository"]
+    fn real_restic_search_finds_nested_paths() {
+        let base = std::env::temp_dir().join(format!("rbackup-search-test-{}", std::process::id()));
+        let repository = base.join("repository");
+        let source = base.join("source/nested");
+        std::fs::create_dir_all(&source).unwrap();
+        let report = source.join("report[1].pdf");
+        std::fs::write(&report, "fixture").unwrap();
+        let cancelled = AtomicBool::new(false);
+        let run = |request: &Request| {
+            let result = execute_with(request, |step, mut args| {
+                args.insert(0, "--no-cache".into());
+                run_command(step, args, &cancelled, Path::new("restic"))
+            })
+            .unwrap();
+            assert_eq!(result.code, 0, "{}", result.stderr);
+            result.stdout
+        };
+        run(&request(&repository, "init"));
+        let mut backup = request(&repository, "backup");
+        backup.paths = vec![base.join("source").to_str().unwrap().into()];
+        run(&backup);
+        let snapshots: serde_json::Value =
+            serde_json::from_str(&run(&request(&repository, "probe"))).unwrap();
+        let mut search = request(&repository, "search_snapshot");
+        search.snapshot = snapshots[0]["id"].as_str().unwrap().into();
+        search.search_pattern = r"^report\[1\]\.pdf$".into();
+        let result: serde_json::Value = serde_json::from_str(&run(&search)).unwrap();
+        assert_eq!(result["matches"][0]["path"], report.to_str().unwrap());
+        assert_eq!(result["truncated"], false);
         std::fs::remove_dir_all(base).unwrap();
     }
 

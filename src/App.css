@@ -237,7 +237,7 @@ button:not(.workflow):not(.tree-name) { white-space: nowrap; }
 
 .snapshot-actions { display: flex; gap: 4px; }
 .snapshot-actions button { display: grid; place-items: center; flex: 0 0 32px; height: 32px; padding: 0; }
-.snapshot-actions svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.snapshot-actions svg, .folder-icon { flex-shrink: 0; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .open-logs { margin-bottom: 12px; }
 .schedule-card .open-logs { margin: 0; }
 
@@ -314,3 +314,12 @@ button:not(.workflow):not(.tree-name) { white-space: nowrap; }
 .repository-dialog-actions button { padding: 5px 12px; border-radius: 4px; font-size: 12px; }
 :root[data-theme="dark"] .repository-dialog { background: #252525; border-color: #555; color: #eee; }
 :root[data-theme="dark"] .repository-dialog-actions { background: #202020; border-color: #444; }
+
+.snapshot-search-pattern { margin-top: 14px; }
+
+.snapshot-filter { align-items: center; min-width: 0; }
+.snapshot-filter button { height: 42px; flex-basis: 42px; }
+.snapshot-search-content { min-height: 0; overflow: auto; padding: 0 24px 24px; }
+@media (max-width: 720px) { .snapshot-search-content { padding-inline: 12px; } }
+
+.snapshot-search-progress { display: block; width: 100%; height: 8px; margin-top: 8px; accent-color: currentColor; }

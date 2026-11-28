@@ -229,7 +229,7 @@ export default function SnapshotBrowser({ snapshot, initialPath, search, cancelS
     </section>}
     {mountError && <p role="alert" className="result-error">{mountError}</p>}{error && <p role="alert" className="result-error">{error}</p>}
     <div className="browser-files tree-files"><ul ref={tree} role="tree" aria-label={mountedPath ? "Mounted snapshot files" : "Snapshot files"} aria-multiselectable="true">{renderNode({ path: "/", type: "dir" }, 0)}</ul></div>
-    <section className="browser-restore" aria-label="Restore selection"><div><strong>{selection.has("/") ? "Entire snapshot selected" : `${selection.size} file${selection.size === 1 ? "" : "s"} / folder${selection.size === 1 ? "" : "s"} selected`}</strong><p>Original paths are preserved in a new or empty destination. Restored files are verified.</p><div className="tree-selection-summary">{[...selection].map(path => <code key={path}>{path}</code>)}</div></div>
+    <section className="browser-restore" aria-label="Restore selection">
       <div className="restore-actions">
         <label>Restore destination<input value={target} disabled={locked} onChange={event => { setTarget(event.target.value); setRestored(false); setRestoreError(""); }} placeholder="/home/you/Recovered" /></label>
         <button className="primary" disabled={locked || !!loading.size || !selection.size || !target.trim()}
@@ -245,6 +245,7 @@ export default function SnapshotBrowser({ snapshot, initialPath, search, cancelS
           {restoring && cancelError && <div role="alert" className="result-error">{cancelError}</div>}
         </div>}
       </div>
+      <div><strong>{selection.has("/") ? "Entire snapshot selected" : `${selection.size} file${selection.size === 1 ? "" : "s"} / folder${selection.size === 1 ? "" : "s"} selected`}</strong><p>Original paths are preserved in a new or empty destination. Restored files are verified.</p><div className="tree-selection-summary">{[...selection].map(path => <code key={path}>{path}</code>)}</div></div>
     </section>
   </section>;
 }

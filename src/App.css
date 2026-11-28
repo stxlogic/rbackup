@@ -134,8 +134,7 @@ body { overflow: hidden; }
 .browser-search input { flex: 1; width: 0; }
 .browser-search-results { margin: 12px 24px; }
 .browser-search-results .file-list { max-height: 180px; overflow-wrap: anywhere; }
-.browser-restore { display: flex; align-items: start; gap: 16px; flex-wrap: wrap; padding: 18px 24px; border-top: 1px solid #ddd; margin-top: 12px; }
-.browser-restore > div { flex: 1; min-width: 200px; }
+.browser-restore { display: grid; gap: 16px; padding: 18px 24px; border-top: 1px solid #ddd; margin-top: 12px; }
 .browser-restore code { display: block; overflow-wrap: anywhere; margin-top: 6px; font-size: 12px; }
 .browser-restore p { font-size: 11px; margin-bottom: 0; }
 .restore-actions > .primary { margin-top: 12px; }
@@ -226,7 +225,6 @@ button:not(.workflow):not(.tree-name) { white-space: nowrap; }
   .mount-status > code { flex-basis: 100%; }
   .browser-heading > div { min-width: 0; }
   .browser-toolbar { flex-wrap: wrap; }
-  .browser-restore > div { flex-basis: 100%; min-width: 0; }
 }
 @media (max-width: 480px) {
   .metrics { grid-template-columns: minmax(0, 1fr); }

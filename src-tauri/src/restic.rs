@@ -117,14 +117,14 @@ fn find_pattern(r: &Request) -> Option<String> {
     if !r.literal_search || r.search_pattern.contains('\\') {
         return None;
     }
-    let component = r.search_pattern.split('/').max_by_key(|part| part.len())?;
+    let component = r
+        .search_pattern
+        .split(['/', '*', '?'])
+        .max_by_key(|part| part.len())?;
     if component.is_empty() {
         return None;
     }
-    let escaped = component
-        .replace('[', "[[]")
-        .replace('*', "[*]")
-        .replace('?', "[?]");
+    let escaped = component.replace('[', "[[]");
     Some(format!("*{escaped}*"))
 }
 
@@ -443,10 +443,30 @@ fn search_regex(r: &Request) -> Result<regex::Regex, String> {
     if r.search_pattern.is_empty() || r.search_pattern.len() > 4096 {
         return Err("Enter a search pattern of at most 4096 bytes.".into());
     }
-    let expression = if r.literal_search {
-        regex::escape(&r.search_pattern)
-    } else {
+    let expression = if !r.literal_search {
         r.search_pattern.clone()
+    } else if r.search_pattern.contains(['*', '?']) {
+        let mut pattern = String::from(r"\A");
+        if r.match_full_path && !r.search_pattern.starts_with('/') {
+            pattern.push_str("(?s:.*/)?");
+        }
+        for part in r.search_pattern.split_inclusive(['*', '?']) {
+            match part.as_bytes().last() {
+                Some(b'*') => {
+                    pattern.push_str(&regex::escape(&part[..part.len() - 1]));
+                    pattern.push_str("[^/]*");
+                }
+                Some(b'?') => {
+                    pattern.push_str(&regex::escape(&part[..part.len() - 1]));
+                    pattern.push_str("[^/]");
+                }
+                _ => pattern.push_str(&regex::escape(part)),
+            }
+        }
+        pattern.push_str(r"\z");
+        pattern
+    } else {
+        regex::escape(&r.search_pattern)
     };
     regex::RegexBuilder::new(&expression)
         .case_insensitive(r.literal_search)
@@ -1836,6 +1856,7 @@ mod tests {
         std::fs::create_dir_all(&source).unwrap();
         let report = source.join("report[1].pdf");
         std::fs::write(&report, "fixture").unwrap();
+        std::fs::write(base.join("source/report.pdf.bak"), "decoy").unwrap();
         let cancelled = AtomicBool::new(false);
         let run = |request: &Request| {
             let result = execute_with(request, |step, mut args| {
@@ -1862,7 +1883,17 @@ mod tests {
         search.search_pattern = "REPORT[1]".into();
         let literal: serde_json::Value = serde_json::from_str(&run(&search)).unwrap();
         assert_eq!(literal["matches"][0]["path"], report.to_str().unwrap());
+        search.search_pattern = "*.pdf".into();
+        let wildcard: serde_json::Value = serde_json::from_str(&run(&search)).unwrap();
+        assert_eq!(wildcard["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(wildcard["matches"][0]["path"], report.to_str().unwrap());
+        search.search_pattern = "report[?].pdf".into();
+        let wildcard: serde_json::Value = serde_json::from_str(&run(&search)).unwrap();
+        assert_eq!(wildcard["matches"][0]["path"], report.to_str().unwrap());
         search.match_full_path = true;
+        search.search_pattern = "source/nested/*.pdf".into();
+        let wildcard: serde_json::Value = serde_json::from_str(&run(&search)).unwrap();
+        assert_eq!(wildcard["matches"][0]["path"], report.to_str().unwrap());
         search.search_pattern = "source/nested/".into();
         let path: serde_json::Value = serde_json::from_str(&run(&search)).unwrap();
         assert_eq!(path["matches"][0]["path"], report.to_str().unwrap());

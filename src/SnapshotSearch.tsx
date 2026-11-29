@@ -124,7 +124,7 @@ export default function SnapshotSearch({ snapshots, disabled, search, setSearchi
                 </select></label>}
                 <label className="snapshot-search-pattern">{useRegex ? "Regular expression" : "Search text"}
                     <input required value={pattern} onChange={event => setPattern(event.target.value)} spellCheck={false} autoComplete="off"
-                        placeholder={useRegex ? String.raw`^report.*\.pdf$` : "e.g. report or documents"} />
+                        placeholder={useRegex ? String.raw`^report.*\.pdf$` : "e.g. report or *.pdf"} />
                 </label>
                 <label className="checkbox snapshot-search-pattern"><input type="checkbox" role="switch" checked={useRegex} onChange={event => setUseRegex(event.target.checked)} />Use regular expression</label>
                 <div className="actions"><button className="primary" disabled={!pattern || !targets.length}>Search</button></div>

@@ -111,6 +111,23 @@ fn snapshot(value: &str) -> Result<(), String> {
     }
 }
 
+/// Use a literal path component to narrow Restic's candidates. The final
+/// match still runs locally because find can include descendants of a match.
+fn find_pattern(r: &Request) -> Option<String> {
+    if !r.literal_search || r.search_pattern.contains('\\') {
+        return None;
+    }
+    let component = r.search_pattern.split('/').max_by_key(|part| part.len())?;
+    if component.is_empty() {
+        return None;
+    }
+    let escaped = component
+        .replace('[', "[[]")
+        .replace('*', "[*]")
+        .replace('?', "[?]");
+    Some(format!("*{escaped}*"))
+}
+
 /// Validate an allowlisted operation and construct separate restic arguments without a shell. Returns a user-facing error for unsupported operations or invalid credentials, paths, snapshot IDs, retention values, or confirmations. Performs filesystem checks for backup and restore paths.
 pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     if r.operation == "version" {
@@ -151,6 +168,7 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     let command = match r.operation.as_str() {
         "forget_snapshot" => "forget",
         "probe" => "snapshots",
+        "search_snapshot" if find_pattern(r).is_some() => "find",
         "search_snapshot" => "ls",
         operation => operation,
     };
@@ -180,7 +198,17 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
         }
         "search_snapshot" => {
             snapshot(&r.snapshot)?;
-            a.push(r.snapshot.clone());
+            if let Some(pattern) = find_pattern(r) {
+                a.extend([
+                    "--ignore-case".into(),
+                    "--snapshot".into(),
+                    r.snapshot.clone(),
+                    "--".into(),
+                    pattern,
+                ]);
+            } else {
+                a.push(r.snapshot.clone());
+            }
         }
         "ls" => {
             snapshot(&r.snapshot)?;
@@ -306,6 +334,15 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
 
 /// Acquire a process-wide nonblocking job lock, validate arguments, and run restic from PATH with stdin closed. Remove inherited RESTIC_PASSWORD_COMMAND, RESTIC_PASSWORD_FILE, and RESTIC_PASSWORD; set the password from a managed credential or typed input as appropriate. Run stale-only unlock before existing-repository operations except probes and read-only directory listings, aborting if cleanup fails. Capture operation output until exit. Validation, lock, and process launch failures return string errors; nonzero process exits remain Output values.
 pub fn execute(r: Request) -> Result<Output, String> {
+    execute_with_previews(r, None)
+}
+
+type MatchBatch = Box<dyn FnMut(Vec<serde_json::Value>) + Send>;
+
+pub fn execute_with_previews(
+    r: Request,
+    mut preview: Option<MatchBatch>,
+) -> Result<Output, String> {
     // Keep the IPC guard as well as the cross-process lock.
     static JOB: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = JOB
@@ -319,38 +356,169 @@ pub fn execute(r: Request) -> Result<Output, String> {
         let _process_lock =
             crate::coordination::acquire(&crate::scheduler::operation_lock()?, false, &cancelled)?;
         execute_cancellable(&r, &cancelled, |request, args| {
-            run_command(request, args, &cancelled, Path::new("restic"))
+            run_command_with_preview(
+                request,
+                args,
+                &cancelled,
+                Path::new("restic"),
+                preview.take(),
+            )
         })
     })();
     *CANCELLATION.lock().map_err(|e| e.to_string())? = None;
     result
 }
 
-/// Filter JSON lines from a full snapshot listing and bound the response sent to the UI.
+const SEARCH_LIMIT: usize = 500;
+
+/// Extract complete node objects from either ls JSON lines or find's open
+/// matches array. Restic writes a find match before closing the array.
+struct SearchPreview {
+    pattern: regex::Regex,
+    full_path: bool,
+    find: bool,
+    depth: usize,
+    quoted: bool,
+    escaped: bool,
+    node: Vec<u8>,
+    sent: usize,
+}
+
+impl SearchPreview {
+    fn new(r: &Request) -> Result<Self, String> {
+        Ok(Self {
+            pattern: search_regex(r)?,
+            full_path: r.match_full_path,
+            find: find_pattern(r).is_some(),
+            depth: 0,
+            quoted: false,
+            escaped: false,
+            node: Vec::new(),
+            sent: 0,
+        })
+    }
+
+    fn read(&mut self, bytes: &[u8]) -> Vec<serde_json::Value> {
+        let mut matches = Vec::new();
+        let node_depth = if self.find { 2 } else { 1 };
+        for &byte in bytes {
+            if self.sent == SEARCH_LIMIT {
+                break;
+            }
+            if !self.quoted && byte == b'{' {
+                self.depth += 1;
+            }
+            if self.depth >= node_depth {
+                self.node.push(byte);
+            }
+            if self.quoted {
+                if self.escaped {
+                    self.escaped = false;
+                } else if byte == b'\\' {
+                    self.escaped = true;
+                } else if byte == b'"' {
+                    self.quoted = false;
+                }
+            } else if byte == b'"' {
+                self.quoted = true;
+            } else if byte == b'}' && self.depth > 0 {
+                if self.depth == node_depth {
+                    if let Ok(node) = serde_json::from_slice::<serde_json::Value>(&self.node)
+                        && (self.find || node["struct_type"] == "node")
+                        && node_matches(&node, &self.pattern, self.full_path).unwrap_or(false)
+                    {
+                        matches.push(node);
+                        self.sent += 1;
+                    }
+                    self.node.clear();
+                }
+                self.depth -= 1;
+            }
+        }
+        matches
+    }
+}
+
+fn search_regex(r: &Request) -> Result<regex::Regex, String> {
+    if r.search_pattern.is_empty() || r.search_pattern.len() > 4096 {
+        return Err("Enter a search pattern of at most 4096 bytes.".into());
+    }
+    let expression = if r.literal_search {
+        regex::escape(&r.search_pattern)
+    } else {
+        r.search_pattern.clone()
+    };
+    regex::RegexBuilder::new(&expression)
+        .case_insensitive(r.literal_search)
+        .build()
+        .map_err(|error| format!("Invalid regular expression: {error}"))
+}
+
+fn node_matches(
+    node: &serde_json::Value,
+    pattern: &regex::Regex,
+    full_path: bool,
+) -> Result<bool, String> {
+    let path = node["path"]
+        .as_str()
+        .ok_or("Snapshot entry is missing its path.")?;
+    let name = path.rsplit('/').next().unwrap_or(path);
+    Ok(pattern.is_match(if full_path { path } else { name }))
+}
+
+#[derive(Deserialize)]
+struct FindMatches {
+    matches: Vec<serde_json::Value>,
+}
+
 fn search_matches(
     listing: &str,
     pattern: &regex::Regex,
     match_full_path: bool,
+    use_find: bool,
     cancelled: &AtomicBool,
 ) -> Result<Option<String>, String> {
-    const LIMIT: usize = 500;
+    if use_find {
+        let groups: Vec<FindMatches> = serde_json::from_str(listing)
+            .map_err(|error| format!("Could not read snapshot search results: {error}"))?;
+        filter_search_matches(
+            groups.into_iter().flat_map(|group| group.matches).map(Ok),
+            pattern,
+            match_full_path,
+            cancelled,
+        )
+    } else {
+        let entries = listing
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .map_err(|error| format!("Could not read snapshot listing: {error}"))
+            })
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .map_or(true, |value| value["struct_type"] == "node")
+            });
+        filter_search_matches(entries, pattern, match_full_path, cancelled)
+    }
+}
+
+fn filter_search_matches(
+    entries: impl Iterator<Item = Result<serde_json::Value, String>>,
+    pattern: &regex::Regex,
+    match_full_path: bool,
+    cancelled: &AtomicBool,
+) -> Result<Option<String>, String> {
     let mut matches = Vec::new();
     let mut truncated = false;
-    for line in listing.lines().filter(|line| !line.trim().is_empty()) {
+    for entry in entries {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let entry: serde_json::Value = serde_json::from_str(line)
-            .map_err(|error| format!("Could not read snapshot listing: {error}"))?;
-        if entry["struct_type"] != "node" {
-            continue;
-        }
-        let path = entry["path"]
-            .as_str()
-            .ok_or("Snapshot entry is missing its path.")?;
-        let name = path.rsplit('/').next().unwrap_or(path);
-        if pattern.is_match(if match_full_path { path } else { name }) {
-            if matches.len() == LIMIT {
+        let entry = entry?;
+        if node_matches(&entry, pattern, match_full_path)? {
+            if matches.len() == SEARCH_LIMIT {
                 truncated = true;
                 break;
             }
@@ -378,21 +546,16 @@ fn execute_cancellable(
 ) -> Result<Output, String> {
     let args = arguments(r)?;
     if r.operation == "search_snapshot" {
-        if r.search_pattern.is_empty() || r.search_pattern.len() > 4096 {
-            return Err("Enter a search pattern of at most 4096 bytes.".into());
-        }
-        let expression = if r.literal_search {
-            regex::escape(&r.search_pattern)
-        } else {
-            r.search_pattern.clone()
-        };
-        let pattern = regex::RegexBuilder::new(&expression)
-            .case_insensitive(r.literal_search)
-            .build()
-            .map_err(|error| format!("Invalid regular expression: {error}"))?;
+        let pattern = search_regex(r)?;
         let mut result = run(r, args)?;
         if result.code == 0 {
-            match search_matches(&result.stdout, &pattern, r.match_full_path, cancelled)? {
+            match search_matches(
+                &result.stdout,
+                &pattern,
+                r.match_full_path,
+                find_pattern(r).is_some(),
+                cancelled,
+            )? {
                 Some(matches) => result.stdout = matches,
                 None => {
                     result.stdout.clear();
@@ -478,8 +641,29 @@ pub(crate) fn run_command(
     cancelled: &AtomicBool,
     executable: &Path,
 ) -> Result<Output, String> {
+    run_command_with_preview(r, args, cancelled, executable, None)
+}
+
+fn run_command_with_preview(
+    r: &Request,
+    args: Vec<String>,
+    cancelled: &AtomicBool,
+    executable: &Path,
+    preview: Option<MatchBatch>,
+) -> Result<Output, String> {
     let command = command(r, &args, executable)?;
-    let mut result = capture_command(command, cancelled, r.operation == "search_snapshot")?;
+    let is_search = r.operation == "search_snapshot";
+    let mut result = if let Some(mut publish) = preview.filter(|_| is_search) {
+        let mut parser = SearchPreview::new(r)?;
+        capture_command_observing(command, cancelled, is_search, move |bytes| {
+            let matches = parser.read(bytes);
+            if !matches.is_empty() && !cancelled.load(Ordering::Relaxed) {
+                publish(matches);
+            }
+        })?
+    } else {
+        capture_command(command, cancelled, is_search)?
+    };
     if !r.password_file.is_empty() {
         if result.code != 0 {
             result.stdout = crate::password_file::redact_path(&result.stdout, &r.password_file);
@@ -550,24 +734,65 @@ pub(crate) fn command(r: &Request, args: &[String], executable: &Path) -> Result
     } else if !r.no_password && r.password_file.is_empty() {
         command.env("RESTIC_PASSWORD", &r.password);
     }
+    if r.operation == "search_snapshot" {
+        command.env_remove("RESTIC_HOST");
+    }
     if r.repository.starts_with("sftp:") {
         command.env("SSH_ASKPASS_REQUIRE", "never");
     }
     Ok(command)
 }
 
+#[cfg(unix)]
+fn read_search_pipe(
+    mut pipe: impl std::io::Read + std::os::fd::AsRawFd,
+    cancelled: &AtomicBool,
+    mut observe: impl FnMut(&[u8]),
+) -> std::io::Result<Vec<u8>> {
+    use std::{io::ErrorKind, thread, time::Duration};
+
+    let fd = pipe.as_raw_fd();
+    // SAFETY: pipe owns this descriptor for the duration of both calls.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut output = Vec::new();
+    let mut chunk = [0; 8192];
+    while !cancelled.load(Ordering::Relaxed) && !SIGNAL_CANCELLED.load(Ordering::Relaxed) {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                observe(&chunk[..count]);
+                output.extend_from_slice(&chunk[..count]);
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(20))
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(output)
+}
+
 /// Drain both output pipes while polling for cancellation. Terminate read-only search
 /// immediately. On Unix, give other operations ten seconds to release their locks.
 fn capture_command(
-    mut command: Command,
+    command: Command,
     cancelled: &AtomicBool,
     read_only_search: bool,
 ) -> Result<Output, String> {
-    use std::{
-        io::Read,
-        thread,
-        time::{Duration, Instant},
-    };
+    capture_command_observing(command, cancelled, read_only_search, |_| {})
+}
+
+fn capture_command_observing(
+    mut command: Command,
+    cancelled: &AtomicBool,
+    read_only_search: bool,
+    mut observe: impl FnMut(&[u8]) + Send,
+) -> Result<Output, String> {
+    use std::{io::Read, thread};
     if cancelled.load(Ordering::SeqCst) || SIGNAL_CANCELLED.load(Ordering::SeqCst) {
         return Ok(Output {
             interrupted_maintenance: None,
@@ -595,14 +820,55 @@ fn capture_command(
         .map_err(|e| format!("Could not start restic (check that it is on PATH): {e}"))?;
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
-    let out = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let err = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).map(|_| bytes)
-    });
+    thread::scope(|scope| {
+        #[cfg(unix)]
+        if read_only_search {
+            return capture_output(
+                &mut child,
+                scope.spawn(move || read_search_pipe(stdout, cancelled, observe)),
+                scope.spawn(move || read_search_pipe(stderr, cancelled, |_| {})),
+                cancelled,
+                read_only_search,
+            );
+        }
+        capture_output(
+            &mut child,
+            scope.spawn(move || {
+                let mut bytes = Vec::new();
+                let mut chunk = [0; 8192];
+                loop {
+                    match stdout.read(&mut chunk) {
+                        Ok(0) => return Ok(bytes),
+                        Ok(count) => {
+                            observe(&chunk[..count]);
+                            bytes.extend_from_slice(&chunk[..count]);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(error) => return Err(error),
+                    }
+                }
+            }),
+            scope.spawn(move || {
+                let mut bytes = Vec::new();
+                stderr.read_to_end(&mut bytes).map(|_| bytes)
+            }),
+            cancelled,
+            read_only_search,
+        )
+    })
+}
+
+fn capture_output(
+    child: &mut std::process::Child,
+    out: std::thread::ScopedJoinHandle<'_, std::io::Result<Vec<u8>>>,
+    err: std::thread::ScopedJoinHandle<'_, std::io::Result<Vec<u8>>>,
+    cancelled: &AtomicBool,
+    read_only_search: bool,
+) -> Result<Output, String> {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
     let mut interrupted = None;
     let status = loop {
         match child.try_wait() {
@@ -651,7 +917,10 @@ fn capture_command(
         interrupted_maintenance: None,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        code: if interrupted.is_some() {
+        code: if interrupted.is_some()
+            || (read_only_search
+                && (cancelled.load(Ordering::Relaxed) || SIGNAL_CANCELLED.load(Ordering::Relaxed)))
+        {
             130
         } else {
             status.code().unwrap_or(-1)
@@ -720,18 +989,83 @@ mod tests {
         let paths: serde_json::Value = serde_json::from_str(&run(&r).unwrap().stdout).unwrap();
         assert_eq!(paths["matches"][0]["path"], "/reports/notes.txt");
 
-        r.literal_search = true;
-        r.match_full_path = false;
-        r.search_pattern = "project [".into();
-        let folders: serde_json::Value = serde_json::from_str(&run(&r).unwrap().stdout).unwrap();
-        assert_eq!(folders["matches"][0]["path"], "/archive/Project [2026]");
-
-        r.literal_search = false;
         r.search_pattern = "[".into();
         let error = execute_with(&r, |_, _| panic!("invalid regex started Restic"))
             .err()
             .unwrap();
         assert!(error.starts_with("Invalid regular expression"));
+    }
+
+    #[test]
+    fn literal_search_uses_find_and_filters_descendants_by_match_target() {
+        let mut r = request(Path::new("/unused"), "search_snapshot");
+        r.snapshot = "abcdef12".into();
+        r.literal_search = true;
+        r.search_pattern = "project [".into();
+        let run = |request: &Request| {
+            let output = execute_with(request, |_, args| {
+                assert!(args.iter().any(|arg| arg == "--no-lock"));
+                assert!(args.ends_with(&["find", "--ignore-case", "--snapshot", "abcdef12", "--", "*project [[]*"].map(str::to_owned)));
+                Ok(Output {
+                    stdout: r#"[{"matches":[{"path":"/Project [2026]","type":"dir"},{"path":"/Project [2026]/notes.txt","type":"file"}]}]"#.into(),
+                    stderr: String::new(),
+                    code: 0,
+                    interrupted_maintenance: None,
+                })
+            }).unwrap();
+            serde_json::from_str::<serde_json::Value>(&output.stdout).unwrap()
+        };
+        assert_eq!(run(&r)["matches"].as_array().unwrap().len(), 1);
+        r.match_full_path = true;
+        assert_eq!(run(&r)["matches"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn previews_find_entries_before_the_json_document_closes() {
+        let mut request = request(Path::new("/unused"), "search_snapshot");
+        request.literal_search = true;
+        request.search_pattern = "report".into();
+        let mut preview = SearchPreview::new(&request).unwrap();
+        assert!(preview.read(br#"[{"matches":[{"path":"/rep"#).is_empty());
+        let matches = preview.read(br#"ort{2026}.pdf","type":"file","meta":{"id":1}}"#);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["path"], "/report{2026}.pdf");
+        assert!(
+            preview
+                .read(br#",{"path":"/notes.txt"}],"hits":2}]"#)
+                .is_empty()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_search_preview_arrives_before_the_process_exits() {
+        use std::{sync::mpsc, thread, time::Duration};
+        let (send, receive) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let trigger = cancelled.clone();
+        let worker = thread::spawn(move || {
+            let mut request = request(Path::new("/unused"), "search_snapshot");
+            request.search_pattern = "report".into();
+            let mut parser = SearchPreview::new(&request).unwrap();
+            let mut command = Command::new("sh");
+            command.args([
+                "-c",
+                r#"printf '%s\n' '{"struct_type":"node","path":"/report.pdf"}'; sleep 10"#,
+            ]);
+            capture_command_observing(command, &trigger, true, move |bytes| {
+                for entry in parser.read(bytes) {
+                    let _ = send.send(entry);
+                }
+            })
+            .unwrap()
+        });
+        let preview = receive.recv_timeout(Duration::from_secs(3));
+        let still_running = !worker.is_finished();
+        cancelled.store(true, Ordering::SeqCst);
+        assert_eq!(worker.join().unwrap().code, 130);
+        assert!(still_running);
+        assert_eq!(preview.unwrap()["path"], "/report.pdf");
     }
 
     #[test]
@@ -773,6 +1107,27 @@ mod tests {
         cancelled.store(true, Ordering::SeqCst);
         assert_eq!(worker.join().unwrap().code, 130);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_search_does_not_wait_for_inherited_output_pipes() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let trigger = cancelled.clone();
+        let started = Instant::now();
+        let worker = thread::spawn(move || {
+            let mut command = Command::new("sh");
+            command.args(["-c", "sleep 3 & exit 0"]);
+            capture_command(command, &trigger, true).unwrap()
+        });
+        thread::sleep(Duration::from_millis(300));
+        cancelled.store(true, Ordering::SeqCst);
+        assert_eq!(worker.join().unwrap().code, 130);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
@@ -1503,6 +1858,15 @@ mod tests {
         let result: serde_json::Value = serde_json::from_str(&run(&search)).unwrap();
         assert_eq!(result["matches"][0]["path"], report.to_str().unwrap());
         assert_eq!(result["truncated"], false);
+        search.literal_search = true;
+        search.search_pattern = "REPORT[1]".into();
+        let literal: serde_json::Value = serde_json::from_str(&run(&search)).unwrap();
+        assert_eq!(literal["matches"][0]["path"], report.to_str().unwrap());
+        search.match_full_path = true;
+        search.search_pattern = "source/nested/".into();
+        let path: serde_json::Value = serde_json::from_str(&run(&search)).unwrap();
+        assert_eq!(path["matches"][0]["path"], report.to_str().unwrap());
+
         std::fs::remove_dir_all(base).unwrap();
     }
 

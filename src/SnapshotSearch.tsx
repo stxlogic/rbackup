@@ -1,27 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import FolderIcon from "./FolderIcon";
-import type { SearchResult, Snapshot } from "./SnapshotBrowser";
+import type { Entry, SearchResult, Snapshot } from "./SnapshotBrowser";
 
 type Scope = "one" | "selected" | "all";
 
-export default function SnapshotSearch({ snapshots, visible, close, disabled, search, setSearching, cancel, open }: {
+export default function SnapshotSearch({ snapshots, disabled, search, setSearching, cancel, open }: {
     snapshots: Snapshot[];
-    visible: boolean;
-    close: () => void;
     disabled: boolean;
-    search: (snapshot: string, pattern: string, fullPath: boolean, literal: boolean) => Promise<SearchResult | null>;
+    search: (snapshot: string, pattern: string, fullPath: boolean, literal: boolean, preview: (entries: Entry[]) => void) => Promise<SearchResult | null>;
     setSearching: (searching: boolean) => void;
     cancel: () => Promise<boolean>;
     open: (snapshot: string, path: string) => void;
 }) {
-    const dialog = useRef<HTMLDialogElement>(null);
-    useEffect(() => {
-        const element = dialog.current;
-        if (!element) return;
-        if (visible) element.showModal();
-        else element.close();
-    }, [visible]);
-
     const [scope, setScope] = useState<Scope>("one");
     const [ids, setIds] = useState<string[]>([]);
     const [pattern, setPattern] = useState("");
@@ -72,24 +62,40 @@ export default function SnapshotSearch({ snapshots, visible, close, disabled, se
             for (const snapshot of targets) {
                 if (stop.current) break;
                 setProgress(`Searching snapshot ${attempted + 1} of ${targets.length}…`);
+                let preview: Entry[] = [];
+                let accepting = true;
+                function show(result: SearchResult) {
+                    setResults(previous => {
+                        const other = previous.filter(group => group.snapshot.id !== snapshot.id);
+                        return result.matches.length ? [...other, { ...result, snapshot }] : other;
+                    });
+                }
                 try {
-                    const result = await search(snapshot.id, pattern, fullPath, !useRegex);
-                    if (result === null || stop.current) break;
-                    completed += 1;
-                    if (result.matches.length) {
-                        matches += result.matches.length;
-                        setResults(previous => [...previous, { ...result, snapshot }]);
+                    const result = await search(snapshot.id, pattern, fullPath, !useRegex, entries => {
+                        if (!accepting || stop.current) return;
+                        preview = [...preview, ...entries];
+                        show({ matches: preview, truncated: false });
+                    });
+                    if (result === null || stop.current) {
+                        matches += preview.length;
+                        break;
                     }
+                    completed += 1;
+                    matches += result.matches.length;
+                    show(result);
                 } catch (error) {
+                    matches += preview.length;
                     if (stop.current) break;
                     const reason = String(error);
                     setFailures(previous => [...previous, `${snapshot.short_id || snapshot.id.slice(0, 8)} · ${reason}`]);
                     if (reason.startsWith("Invalid regular expression") || reason.startsWith("Enter a search pattern")) return;
+                } finally {
+                    accepting = false;
                 }
                 attempted += 1;
                 setProcessed(attempted);
             }
-            setMessage(`${stop.current || attempted < targets.length ? "Search stopped. " : ""}${matches} matches from ${completed} of ${targets.length} snapshots searched.`);
+            setMessage(`${stop.current || attempted < targets.length ? "Search stopped. " : ""}${matches} matches. ${completed} of ${targets.length} snapshots fully searched.`);
         } finally {
             running.current = false;
             setProgress(""); setSearching(false);
@@ -97,56 +103,49 @@ export default function SnapshotSearch({ snapshots, visible, close, disabled, se
     }
 
     const label = (snapshot: Snapshot) => `${snapshot.short_id || snapshot.id.slice(0, 8)} · ${snapshot.hostname} · ${new Date(snapshot.time).toLocaleString()}`;
-    return <dialog ref={dialog} className="snapshot-browser" aria-labelledby="snapshot-search-title"
-        onCancel={event => { event.preventDefault(); if (!progress) close(); }}>
-        <div className="browser-heading">
-            <h2 id="snapshot-search-title">Search files</h2>
-            <button type="button" disabled={!!progress} onClick={close}>Close ✕</button>
+    return <div className="snapshot-search-content">
+        <form onSubmit={event => { event.preventDefault(); void run(); }}>
+            <fieldset className="workspace" disabled={disabled || !!progress}>
+                <div className="form-grid">
+                    <label>Search in<select value={scope} onChange={event => setScope(event.target.value as Scope)}>
+                        <option value="one">One snapshot</option>
+                        <option value="selected">Selected snapshots</option>
+                        <option value="all">All snapshots</option>
+                    </select></label>
+                    <label>Match against<select value={fullPath ? "path" : "name"} onChange={event => setFullPath(event.target.value === "path")}>
+                        <option value="name">File or folder name</option><option value="path">Full path</option>
+                    </select></label>
+                </div>
+                {scope === "one" && <label>Snapshot<select value={single?.id ?? ""} onChange={event => setIds([event.target.value])}>
+                    {snapshots.map(snapshot => <option key={snapshot.id} value={snapshot.id}>{label(snapshot)}</option>)}
+                </select></label>}
+                {scope === "selected" && <label>Snapshots<select className="snapshot-search-list" multiple size={6} value={ids} onChange={event => setIds(Array.from(event.target.selectedOptions, option => option.value))}>
+                    {snapshots.map(snapshot => <option key={snapshot.id} value={snapshot.id}>{label(snapshot)}</option>)}
+                </select></label>}
+                <label className="snapshot-search-pattern">{useRegex ? "Regular expression" : "Search text"}
+                    <input required value={pattern} onChange={event => setPattern(event.target.value)} spellCheck={false} autoComplete="off"
+                        placeholder={useRegex ? String.raw`^report.*\.pdf$` : "e.g. report or documents"} />
+                </label>
+                <label className="checkbox snapshot-search-pattern"><input type="checkbox" role="switch" checked={useRegex} onChange={event => setUseRegex(event.target.checked)} />Use regular expression</label>
+                <div className="actions"><button className="primary" disabled={!pattern || !targets.length}>Search</button></div>
+            </fieldset>
+        </form>
+        <div role="status" className={progress ? "status visible status-progress" : message ? `status visible status-${failures.length || message.startsWith("Search stopped.") ? "warning" : "success"}` : undefined}>
+            {progress || message}
+            {progress && <a className="action-cancel" href="#" aria-disabled={stop.current || undefined} onClick={event => {
+                event.preventDefault();
+                void cancelSearch();
+            }}>{stop.current ? "Cancelling…" : "Cancel"}</a>}
+            {progress && targets.length > 1 && <progress className="snapshot-search-progress" aria-label="Snapshot search progress"
+                max={targets.length} value={processed} />}
         </div>
-        <div className="snapshot-search-content">
-            <form onSubmit={event => { event.preventDefault(); void run(); }}>
-                <fieldset className="workspace" disabled={disabled || !!progress}>
-                    <div className="form-grid">
-                        <label>Search in<select value={scope} onChange={event => setScope(event.target.value as Scope)}>
-                            <option value="one">One snapshot</option>
-                            <option value="selected">Selected snapshots</option>
-                            <option value="all">All snapshots</option>
-                        </select></label>
-                        <label>Match against<select value={fullPath ? "path" : "name"} onChange={event => setFullPath(event.target.value === "path")}>
-                            <option value="name">File or folder name</option><option value="path">Full path</option>
-                        </select></label>
-                    </div>
-                    {scope === "one" && <label>Snapshot<select value={single?.id ?? ""} onChange={event => setIds([event.target.value])}>
-                        {snapshots.map(snapshot => <option key={snapshot.id} value={snapshot.id}>{label(snapshot)}</option>)}
-                    </select></label>}
-                    {scope === "selected" && <label>Snapshots<select multiple value={ids} onChange={event => setIds(Array.from(event.target.selectedOptions, option => option.value))}>
-                        {snapshots.map(snapshot => <option key={snapshot.id} value={snapshot.id}>{label(snapshot)}</option>)}
-                    </select></label>}
-                    <label className="snapshot-search-pattern">{useRegex ? "Regular expression" : "Search text"}
-                        <input required value={pattern} onChange={event => setPattern(event.target.value)} spellCheck={false} autoComplete="off"
-                            placeholder={useRegex ? String.raw`^report.*\.pdf$` : "e.g. report or documents"} />
-                    </label>
-                    <label className="checkbox snapshot-search-pattern"><input type="checkbox" role="switch" checked={useRegex} onChange={event => setUseRegex(event.target.checked)} />Use regular expression</label>
-                    <div className="actions"><button className="primary" disabled={!pattern || !targets.length}>Search</button></div>
-                </fieldset>
-            </form>
-            <div role="status" className={progress ? "status visible status-progress" : message ? `status visible status-${failures.length || message.startsWith("Search stopped.") ? "warning" : "success"}` : undefined}>
-                {progress || message}
-                {progress && <a className="action-cancel" href="#" aria-disabled={stop.current || undefined} onClick={event => {
-                    event.preventDefault();
-                    void cancelSearch();
-                }}>{stop.current ? "Cancelling…" : "Cancel"}</a>}
-                {progress && targets.length > 1 && <progress className="snapshot-search-progress" aria-label="Snapshot search progress"
-                    max={targets.length} value={processed} />}
-            </div>
-            {!!failures.length && <ul className="result-error">{failures.map((failure, index) => <li key={index}>{failure}</li>)}</ul>}
-            {results.map(({ snapshot, matches, truncated }) => <details key={snapshot.id}>
-                <summary>{label(snapshot)} · {matches.length}{truncated ? "+" : ""} matches</summary>
-                {truncated && <p className="result-warning">Showing the first 500 matches. Refine the pattern for more specific results.</p>}
-                <div className="file-list">{matches.map(entry => <button type="button" key={entry.path} title="Browse / restore" aria-label={`Browse or restore ${entry.path}`}
-                    disabled={disabled || !!progress || !snapshots.some(item => item.id === snapshot.id)}
-                    onClick={() => open(snapshot.id, entry.path)}><span>{entry.path}</span><FolderIcon /></button>)}</div>
-            </details>)}
-        </div>
-    </dialog>;
+        {!!failures.length && <ul className="result-error">{failures.map((failure, index) => <li key={index}>{failure}</li>)}</ul>}
+        {results.map(({ snapshot, matches, truncated }) => <details key={snapshot.id} open>
+            <summary>{label(snapshot)} · {matches.length}{truncated ? "+" : ""} matches</summary>
+            {truncated && <p className="result-warning">Showing the first 500 matches. Refine the pattern for more specific results.</p>}
+            <div className="file-list">{matches.map(entry => <button type="button" key={entry.path} title="Browse / restore" aria-label={`Browse or restore ${entry.path}`}
+                disabled={disabled || !!progress || !snapshots.some(item => item.id === snapshot.id)}
+                onClick={() => open(snapshot.id, entry.path)}><span>{entry.path}</span><FolderIcon /></button>)}</div>
+        </details>)}
+    </div>;
 }

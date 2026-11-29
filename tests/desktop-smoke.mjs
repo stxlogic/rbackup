@@ -98,12 +98,12 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         });
         session = result.sessionId;
         await command("/window/rect", "POST", { width: 1100, height: 760 });
-        await waitFor("workspace", () => execute('return !!document.querySelector(".profile-bar")'));
+        await waitFor("workspace", () => execute('return !!document.querySelector("header .header-repository select")'));
         await execute(`localStorage.setItem("restic-profiles", JSON.stringify([arguments[0]]));`, {
             id: "desktop-smoke", name: "Desktop smoke", repository, passwordFile, sources: source, excludes: "", tags: "",
         });
         await command("/refresh", "POST", {});
-        await waitFor("repository reconnect", () => execute('return document.querySelector(".connection")?.textContent.includes("Repository connected")'));
+        await waitFor("repository reconnect", () => execute('return document.querySelector(".profile-connection")?.textContent.trim() === "Connected"'));
         await nav("Backup");
         await button("Preview backup");
         await status("No snapshot was created.");
@@ -165,7 +165,7 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await status("Repository created and connected.");
         assert.equal(await execute('return JSON.parse(localStorage.getItem("restic-profiles")).at(-1).noPassword'), true);
         await command("/refresh", "POST", {});
-        await waitFor("repository reconnect", () => execute('return document.querySelector(".connection")?.textContent.includes("Repository connected")'));
+        await waitFor("repository reconnect", () => execute('return document.querySelector(".profile-connection")?.textContent.trim() === "Connected"'));
 
         await button("+ New repository");
         const protectedRepository = join(fixture, "protected");
@@ -188,7 +188,7 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await dialogButton("Create repository");
         await status("Repository created and connected.");
         await command("/refresh", "POST", {});
-        await waitFor("repository reconnect", () => execute('return document.querySelector(".connection")?.textContent.includes("Repository connected")'));
+        await waitFor("repository reconnect", () => execute('return document.querySelector(".profile-connection")?.textContent.trim() === "Connected"'));
     } finally {
         if (session) await command("", "DELETE").catch(() => {});
         driver.kill();

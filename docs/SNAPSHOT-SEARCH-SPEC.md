@@ -2,9 +2,8 @@
 
 ## Entry points
 
-- **Search files** beside **Filter snapshots** opens the search dialog for the connected repository.
-- **Search files** in the snapshot browser opens the same dialog with the current snapshot selected.
-- The search dialog shares the snapshot browser’s layout and supports dismissal with **Close** or Escape. Cancel an active search before closing it.
+- **Snapshot find** in the Snapshots workspace opens the search form for the connected repository.
+- Find stays in its tab, and completed search results are available when switching back from the snapshot browser.
 
 ## Search options
 
@@ -19,8 +18,8 @@
 
 ## Results and recovery
 
-- Search reads snapshot metadata using Restic. The inline message shows which snapshot is being searched and provides a **Cancel** action. A progress bar tracks snapshots processed in a multi-snapshot search. A single-snapshot search shows a status message because Restic does not report its completion percentage. Completed results remain visible after cancellation.
-- Results are grouped by snapshot, with up to 500 matches per snapshot. A path that appears in several snapshots is listed in each relevant group.
+- Plain-text search uses Restic Find to narrow matches and checks candidates against the requested match target. Regex and literal patterns that cannot be represented as a Find pattern scan the snapshot listing. The inline message shows which snapshot is being searched and provides a **Cancel** action. A progress bar tracks snapshots processed in a multi-snapshot search. A single-snapshot search shows a status message because Restic does not report its completion percentage. Matches already shown remain visible after cancellation.
+- Matches appear while each snapshot is being searched and are grouped by snapshot, with up to 500 matches per snapshot. A path that appears in several snapshots is listed in each relevant group.
 - Selecting a match opens the snapshot browser with that file or folder selected for restore.
 - Invalid regular expressions are reported before Restic runs. Snapshot listing failures identify the affected snapshot and leave successful results available.
 

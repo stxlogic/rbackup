@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { toggleSelection, within } from "./treeSelection";
 
@@ -13,18 +14,17 @@ function SelectionBox({ checked, partial, label, disabled, toggle }: { checked: 
   return <input ref={input} type="checkbox" tabIndex={-1} checked={checked} aria-label={label} disabled={disabled} onChange={toggle} />;
 }
 
-export default function SnapshotBrowser({ snapshot, initialPath, search, cancelSearch, loadDirectory, restore, busy, mount, mountBusy, mountedPath, mountError, unmount, cancel, cancelling, cancelError }: {
+export default function SnapshotBrowser({ snapshot, snapshotPicker, initialPath, loadDirectory, restore, busy, mount, mountBusy, mountedPath, mountFeedback, unmount, cancel, cancelling, cancelError }: {
   snapshot: Snapshot;
+  snapshotPicker: ReactNode;
   initialPath: string;
-  search?: (pattern: string) => Promise<SearchResult | null>;
-  cancelSearch: () => Promise<boolean>;
   loadDirectory: (snapshot: string, directory: string) => Promise<Entry[]>;
   restore: (paths: string[], destination: string) => Promise<boolean>;
   busy: boolean;
   mount: () => void;
   mountBusy: boolean;
   mountedPath?: string;
-  mountError: string;
+  mountFeedback: ReactNode;
   unmount?: () => void;
   cancel: () => void;
   cancelling: boolean;
@@ -42,17 +42,12 @@ export default function SnapshotBrowser({ snapshot, initialPath, search, cancelS
   const [errors, setErrors] = useState(new Map<string, string>());
   const [shown, setShown] = useState(new Map<string, number>());
   const [selection, setSelection] = useState(() => new Set(initialPath ? [initialPath] : []));
-  const [searchText, setSearchText] = useState("");
-  const [searchResult, setSearchResult] = useState<SearchResult | null>();
-  const [searching, setSearching] = useState(false);
-  const [revealing, setRevealing] = useState(false);
-  const [revealedPath, setRevealedPath] = useState<string>();
   const [target, setTarget] = useState("");
   const [error, setError] = useState("");
   const [restored, setRestored] = useState(false);
   const [restoreError, setRestoreError] = useState("");
   const [restoring, setRestoring] = useState(false);
-  const locked = busy || mountBusy || restoring || searching || revealing;
+  const locked = busy || mountBusy || restoring;
 
   function ensure(path: string) {
     const pending = requests.current.get(path);
@@ -89,65 +84,6 @@ export default function SnapshotBrowser({ snapshot, initialPath, search, cancelS
     });
     if (!expanded.has(path)) ensure(path);
   }
-  async function runSearch() {
-    const pattern = searchText.trim();
-    if (!search || !pattern || locked || loading.size) return;
-    setSearchResult(undefined);
-    setError("");
-    setSearching(true);
-    let result: SearchResult | null = null;
-    try {
-      result = await search(pattern);
-      setSearchResult(result);
-    } catch (error) {
-      setError(String(error));
-    } finally {
-      setSearching(false);
-    }
-    if (result?.matches.length) await reveal(result.matches.map(entry => entry.path));
-  }
-
-  async function reveal(paths: string[], focusPath?: string) {
-    setRevealing(true);
-    setError("");
-    try {
-      for (const path of paths) {
-        try {
-          const limits = new Map<string, number>();
-          let parent = "/";
-          for (const part of path.split("/").filter(Boolean)) {
-            const childPath = parent === "/" ? "/" + part : parent + "/" + part;
-            const entries = await ensure(parent);
-            if (!alive.current) return;
-            const index = entries.findIndex(entry => entry.path === childPath);
-            if (index < 0) throw new Error(`Could not find ${childPath} in the file tree.`);
-            limits.set(parent, Math.ceil((index + 1) / 100) * 100);
-            parent = childPath;
-          }
-          setExpanded(previous => new Set([...previous, ...limits.keys()]));
-          setShown(previous => {
-            const next = new Map(previous);
-            for (const [folder, limit] of limits) next.set(folder, Math.max(next.get(folder) ?? 0, limit));
-            return next;
-          });
-          if (focusPath) setRevealedPath(focusPath);
-        } catch (error) {
-          if (!alive.current) return;
-          setError(String(error));
-        }
-      }
-    } finally {
-      if (alive.current) setRevealing(false);
-    }
-  }
-
-  useEffect(() => {
-    if (revealing || !revealedPath) return;
-    const row = tree.current?.querySelector<HTMLElement>(`[data-tree-path="${CSS.escape(revealedPath)}"]`);
-    row?.focus();
-    setRevealedPath(undefined);
-  }, [revealing, revealedPath]);
-
   function toggle(path: string) {
     try { setSelection(toggleSelection(selection, path, children)); setRestored(false); setRestoreError(""); setError(""); }
     catch (error) { setError(String(error)); }
@@ -205,29 +141,19 @@ export default function SnapshotBrowser({ snapshot, initialPath, search, cancelS
       </ul>}
     </li>;
   }
-  return <section className="card snapshot-browser-page" aria-labelledby="browser-title">
-    <div className="browser-heading"><div><h2 id="browser-title">{mountedPath ? "Mounted snapshot" : "Snapshot browser"} <code>{snapshot.short_id || snapshot.id.slice(0, 8)}</code></h2><p>{snapshot.hostname}{snapshot.time ? ` · ${new Date(snapshot.time).toLocaleString()}` : ""}</p></div><div className="actions">{!mountedPath && <button disabled={locked || !!loading.size} onClick={mount}>{mountBusy ? "Mounting…" : "Mount snapshot"}</button>}{unmount && <button disabled={locked || !!loading.size} onClick={unmount}>Unmount</button>}</div></div>
+  return <section className="snapshot-browser-page" aria-label="Snapshot browser">
+    <div className="browser-heading snapshot-browser-picker">
+      {snapshotPicker}
+      <div className="actions">
+        {!mountedPath && <button disabled={locked || !!loading.size} onClick={mount}>{mountBusy ? "Mounting…" : "Mount snapshot"}</button>}
+        {unmount && <button disabled={locked || !!loading.size} onClick={unmount}>Unmount</button>}
+        <button disabled={locked} onClick={() => setExpanded(new Set())}>Collapse all</button>
+        <button disabled={locked || !selection.size} onClick={() => { setSelection(new Set()); setRestored(false); setRestoreError(""); }}>Clear selection</button>
+      </div>
+    </div>
+    {mountFeedback && <div className="snapshot-mount-feedback">{mountFeedback}</div>}
     {mountedPath && <div className="mounted-path"><label>Mounted snapshot path<input readOnly value={mountedPath} onFocus={event => event.target.select()} /></label><button onClick={() => { void (navigator.clipboard?.writeText(mountedPath) || Promise.reject()).catch(() => setError("Select the mounted path above and copy it with Ctrl+C.")); }}>Copy path</button></div>}
-    <div className="browser-toolbar">{search && <form className="browser-search" role="search" onSubmit={event => {
-      event.preventDefault();
-      void runSearch();
-    }}>
-      <input type="search" aria-label="Search this snapshot" placeholder="Search this snapshot…" value={searchText}
-        disabled={locked} onChange={event => setSearchText(event.target.value)} />
-      <button type="submit" disabled={locked || !!loading.size || !searchText.trim()}>Search</button>
-    </form>}<button disabled={locked} onClick={() => setExpanded(new Set())}>Collapse all</button><button disabled={locked || !selection.size} onClick={() => { setSelection(new Set()); setRestored(false); setRestoreError(""); }}>Clear selection</button></div>
-    {(searching || searchResult !== undefined) && <section className="browser-search-results" aria-label="Snapshot search results">
-      <div role="status">{searching ? "Searching snapshot…" : revealing ? "Expanding matching folders…" : searchResult === null ? "Search cancelled." :
-        searchResult?.truncated ? `Showing the first ${searchResult.matches.length} matches. Refine the search for more specific results.` :
-        `${searchResult?.matches.length ?? 0} matches`}</div>
-      {searching && <button type="button" onClick={async () => {
-        try { await cancelSearch(); }
-        catch (error) { setError(String(error)); }
-      }}>Cancel search</button>}
-      {searchResult && <div className="file-list">{searchResult.matches.map(entry => <button type="button" key={entry.path}
-        disabled={locked || !!loading.size} onClick={() => void reveal([entry.path], entry.path)} aria-label={`Show ${entry.path} in tree`}>{entry.path}</button>)}</div>}
-    </section>}
-    {mountError && <p role="alert" className="result-error">{mountError}</p>}{error && <p role="alert" className="result-error">{error}</p>}
+    {error && <p role="alert" className="result-error">{error}</p>}
     <div className="browser-files tree-files"><ul ref={tree} role="tree" aria-label={mountedPath ? "Mounted snapshot files" : "Snapshot files"} aria-multiselectable="true">{renderNode({ path: "/", type: "dir" }, 0)}</ul></div>
     <section className="browser-restore" aria-label="Restore selection">
       <div className="restore-actions">
@@ -236,7 +162,7 @@ export default function SnapshotBrowser({ snapshot, initialPath, search, cancelS
           onClick={() => void doRestore()}>Restore selected</button>
         {(restoring || restored || restoreError) && <div className={`status visible action-feedback status-${restoring ? "progress" : restored ? "success" : "error"}`}>
           <span role={restoreError ? "alert" : "status"}>{restoring
-            ? <><span className="spinner" aria-hidden="true" /> {cancelling ? "Cancelling restore…" : "Restoring selected files and folders…"}</>
+            ? (cancelling ? "Cancelling restore…" : "Restoring selected files and folders…")
             : restored ? "Restore completed and verified." : restoreError}</span>
           {restoring && <a className="action-cancel" href="#" aria-disabled={cancelling || undefined} onClick={event => {
             event.preventDefault();
@@ -245,7 +171,7 @@ export default function SnapshotBrowser({ snapshot, initialPath, search, cancelS
           {restoring && cancelError && <div role="alert" className="result-error">{cancelError}</div>}
         </div>}
       </div>
-      <div><strong>{selection.has("/") ? "Entire snapshot selected" : `${selection.size} file${selection.size === 1 ? "" : "s"} / folder${selection.size === 1 ? "" : "s"} selected`}</strong><p>Original paths are preserved in a new or empty destination. Restored files are verified.</p><div className="tree-selection-summary">{[...selection].map(path => <code key={path}>{path}</code>)}</div></div>
+      <div><strong>{selection.has("/") ? "Entire snapshot selected" : `${selection.size} file${selection.size === 1 ? "" : "s"} / folder${selection.size === 1 ? "" : "s"} selected`}</strong></div>
     </section>
   </section>;
 }

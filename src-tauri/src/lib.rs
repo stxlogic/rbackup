@@ -93,6 +93,26 @@ async fn run_restic(request: restic::Request) -> Result<restic::Output, String> 
         .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn search_restic(
+    request: restic::Request,
+    on_matches: tauri::ipc::Channel<Vec<serde_json::Value>>,
+) -> Result<restic::Output, String> {
+    if request.operation != "search_snapshot" {
+        return Err("Expected a snapshot search request.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        restic::execute_with_previews(
+            request,
+            Some(Box::new(move |matches| {
+                let _ = on_matches.send(matches);
+            })),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Request cancellation without blocking the IPC thread on the running operation.
 #[tauri::command]
 fn cancel_restic(search_only: Option<bool>) -> Result<bool, String> {
@@ -227,6 +247,7 @@ pub fn run() {
             snapshot_mount,
             snapshot_mount_entries,
             run_restic,
+            search_restic,
             create_password_file,
             remove_password_files,
             browse_repository,

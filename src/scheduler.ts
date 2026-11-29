@@ -7,6 +7,6 @@ export type ScheduleStatus = { available: boolean; reason: string; schedule: Sch
 export const defaultSchedule = (): Schedule => ({ enabled: false, frequency: "daily", time: "03:00", weekdays: [0] });
 
 /** Invoke the typed scheduler boundary; profiles contain metadata and password-file paths only. */
-export function schedulerAction<T = void>(action: "status" | "save" | "sync" | "remove" | "cancel", profileId: string, profile?: Profile, schedule?: Schedule): Promise<T> {
+export function schedulerAction<T = void>(action: "status" | "last_run" | "save" | "sync" | "remove" | "cancel", profileId: string, profile?: Profile, schedule?: Schedule): Promise<T> {
     return invoke<T>("scheduler_action", { action, profileId, profile: profile ?? null, schedule: schedule ?? null });
 }

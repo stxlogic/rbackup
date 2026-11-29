@@ -125,11 +125,16 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await waitFor("Browse workspace", () => execute(`
             return document.querySelector(".breadcrumb").textContent.replace(/\\s+/g, " ").trim() === "Workspace / Snapshots / Browse"
                 && !!document.querySelector(".main-content .snapshot-browser-page")
-                && document.activeElement === document.querySelector("h1");
+                && document.activeElement === document.querySelector("#snapshot-tab-browser");
         `));
         await click("css selector", ".breadcrumb button");
         assert.equal(await execute('return document.querySelector(".snapshot-filter input").value'), source);
         await click("css selector", 'button[title="Browse / restore"]');
+        await waitFor("collapsed snapshot root", () => execute(`
+            return !!document.querySelector('[data-tree-path="/"][aria-expanded="false"]')
+                && document.querySelectorAll(".browser-files [role=treeitem]").length === 1;
+        `));
+        await click("css selector", '[data-tree-path="/"][aria-expanded="false"] > .tree-row .tree-toggle');
         for (const path of source.slice(1).split("/").map((_, i, parts) => "/" + parts.slice(0, i + 1).join("/"))) {
             await click("css selector", `[data-tree-path="${path}"][aria-expanded="false"] > .tree-row .tree-toggle`);
         }

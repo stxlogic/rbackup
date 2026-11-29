@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { SnapshotEntryIcon, SnapshotEntryMetadata } from "./SnapshotEntryDetails";
+import RestoreSelection from "./RestoreSelection";
 import { toggleSelection, within } from "./treeSelection";
 
 export type Entry = { path: string; type: string; size?: number; mtime?: string | number };
 export type SearchResult = { matches: Entry[]; truncated: boolean };
 export type Snapshot = { id: string; short_id: string; time: string; hostname: string; paths: string[]; tags?: string[] };
 const name = (path: string) => path.split("/").filter(Boolean).pop() || "Snapshot root";
-const size = (n = 0) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
 
 function SelectionBox({ checked, partial, label, disabled, toggle }: { checked: boolean; partial: boolean; label: string; disabled: boolean; toggle: () => void }) {
   const input = useRef<HTMLInputElement>(null);
@@ -14,10 +15,9 @@ function SelectionBox({ checked, partial, label, disabled, toggle }: { checked: 
   return <input ref={input} type="checkbox" tabIndex={-1} checked={checked} aria-label={label} disabled={disabled} onChange={toggle} />;
 }
 
-export default function SnapshotBrowser({ snapshot, snapshotPicker, initialPath, loadDirectory, restore, busy, mount, mountBusy, mountedPath, mountFeedback, unmount, cancel, cancelling, cancelError }: {
+export default function SnapshotBrowser({ snapshot, snapshotPicker, loadDirectory, restore, busy, mount, mountBusy, mountedPath, mountFeedback, unmount, cancel, cancelling, cancelError }: {
   snapshot: Snapshot;
   snapshotPicker: ReactNode;
-  initialPath: string;
   loadDirectory: (snapshot: string, directory: string) => Promise<Entry[]>;
   restore: (paths: string[], destination: string) => Promise<boolean>;
   busy: boolean;
@@ -37,15 +37,12 @@ export default function SnapshotBrowser({ snapshot, snapshotPicker, initialPath,
   const load = useRef(loadDirectory);
   load.current = loadDirectory;
   const [children, setChildren] = useState(new Map<string, Entry[]>());
-  const [expanded, setExpanded] = useState(new Set(["/"]));
+  const [expanded, setExpanded] = useState(new Set<string>());
   const [loading, setLoading] = useState(new Set<string>());
   const [errors, setErrors] = useState(new Map<string, string>());
   const [shown, setShown] = useState(new Map<string, number>());
-  const [selection, setSelection] = useState(() => new Set(initialPath ? [initialPath] : []));
-  const [target, setTarget] = useState("");
+  const [selection, setSelection] = useState(new Set<string>());
   const [error, setError] = useState("");
-  const [restored, setRestored] = useState(false);
-  const [restoreError, setRestoreError] = useState("");
   const [restoring, setRestoring] = useState(false);
   const locked = busy || mountBusy || restoring;
 
@@ -73,7 +70,6 @@ export default function SnapshotBrowser({ snapshot, snapshotPicker, initialPath,
   }
   useEffect(() => {
     alive.current = true;
-    ensure("/");
     return () => { alive.current = false; };
   }, []);
   function expand(path: string) {
@@ -85,7 +81,7 @@ export default function SnapshotBrowser({ snapshot, snapshotPicker, initialPath,
     if (!expanded.has(path)) ensure(path);
   }
   function toggle(path: string) {
-    try { setSelection(toggleSelection(selection, path, children)); setRestored(false); setRestoreError(""); setError(""); }
+    try { setSelection(toggleSelection(selection, path, children)); setError(""); }
     catch (error) { setError(String(error)); }
   }
   function keyboard(event: KeyboardEvent<HTMLLIElement>, entry: Entry) {
@@ -109,13 +105,6 @@ export default function SnapshotBrowser({ snapshot, snapshotPicker, initialPath,
     else return;
     event.preventDefault(); next?.focus();
   }
-  async function doRestore() {
-    if (!selection.size || !target.trim() || locked || loading.size) return;
-    setRestoring(true); setRestored(false); setRestoreError("");
-    try { const done = await restore([...selection], target.trim()); setRestored(done); if (!done) setRestoreError("Restore did not complete. Open Logs for details."); }
-    catch (error) { setRestoreError(String(error)); }
-    finally { setRestoring(false); }
-  }
   function renderNode(entry: Entry, depth: number) {
     const checked = [...selection].some(parent => within(entry.path, parent));
     const partial = !checked && [...selection].some(path => within(path, entry.path));
@@ -128,9 +117,8 @@ export default function SnapshotBrowser({ snapshot, snapshotPicker, initialPath,
       <div className={`tree-row${checked ? " selected" : ""}`} style={{ paddingLeft: 12 + depth * 20 }}>
         {entry.type === "dir" ? <button className="tree-toggle" tabIndex={-1} disabled={locked} onClick={() => expand(entry.path)} aria-label={`${open ? "Collapse" : "Expand"} ${name(entry.path)}`} aria-expanded={open}>{open ? "▾" : "▸"}</button> : <span className="tree-toggle" />}
         <SelectionBox checked={checked} partial={partial} label={`Select ${entry.path}`} disabled={locked} toggle={() => toggle(entry.path)} />
-        <button className="tree-name" title={entry.path} tabIndex={-1} disabled={locked} onClick={() => entry.type === "dir" ? expand(entry.path) : toggle(entry.path)}><span className="tree-icon" aria-hidden="true">{entry.type === "dir" ? <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7Z" /><path d="M3 8h18" /></svg> : entry.type === "symlink" ? "↗" : "·"}</span>{name(entry.path)}</button>
-        <span className="tree-size">{entry.type === "dir" ? "Folder" : size(entry.size)}</span>
-        <span className="tree-modified">{entry.mtime ? new Date(entry.mtime).toLocaleString() : ""}</span>
+        <button className="tree-name" title={entry.path} tabIndex={-1} disabled={locked} onClick={() => entry.type === "dir" ? expand(entry.path) : toggle(entry.path)}><SnapshotEntryIcon type={entry.type} />{name(entry.path)}</button>
+        <SnapshotEntryMetadata entry={entry} />
       </div>
       {entry.type === "dir" && open && <ul role="group">
         {loading.has(entry.path) && <li role="none" className="tree-message" style={{ paddingLeft: 48 + depth * 20 }}><span className="spinner" />Loading…</li>}
@@ -148,30 +136,14 @@ export default function SnapshotBrowser({ snapshot, snapshotPicker, initialPath,
         {!mountedPath && <button disabled={locked || !!loading.size} onClick={mount}>{mountBusy ? "Mounting…" : "Mount snapshot"}</button>}
         {unmount && <button disabled={locked || !!loading.size} onClick={unmount}>Unmount</button>}
         <button disabled={locked} onClick={() => setExpanded(new Set())}>Collapse all</button>
-        <button disabled={locked || !selection.size} onClick={() => { setSelection(new Set()); setRestored(false); setRestoreError(""); }}>Clear selection</button>
+        <button disabled={locked || !selection.size} onClick={() => { setSelection(new Set()); }}>Clear selection</button>
       </div>
     </div>
     {mountFeedback && <div className="snapshot-mount-feedback">{mountFeedback}</div>}
     {mountedPath && <div className="mounted-path"><label>Mounted snapshot path<input readOnly value={mountedPath} onFocus={event => event.target.select()} /></label><button onClick={() => { void (navigator.clipboard?.writeText(mountedPath) || Promise.reject()).catch(() => setError("Select the mounted path above and copy it with Ctrl+C.")); }}>Copy path</button></div>}
     {error && <p role="alert" className="result-error">{error}</p>}
     <div className="browser-files tree-files"><ul ref={tree} role="tree" aria-label={mountedPath ? "Mounted snapshot files" : "Snapshot files"} aria-multiselectable="true">{renderNode({ path: "/", type: "dir" }, 0)}</ul></div>
-    <section className="browser-restore" aria-label="Restore selection">
-      <div className="restore-actions">
-        <label>Restore destination<input value={target} disabled={locked} onChange={event => { setTarget(event.target.value); setRestored(false); setRestoreError(""); }} placeholder="/home/you/Recovered" /></label>
-        <button className="primary" disabled={locked || !!loading.size || !selection.size || !target.trim()}
-          onClick={() => void doRestore()}>Restore selected</button>
-        {(restoring || restored || restoreError) && <div className={`status visible action-feedback status-${restoring ? "progress" : restored ? "success" : "error"}`}>
-          <span role={restoreError ? "alert" : "status"}>{restoring
-            ? (cancelling ? "Cancelling restore…" : "Restoring selected files and folders…")
-            : restored ? "Restore completed and verified." : restoreError}</span>
-          {restoring && <a className="action-cancel" href="#" aria-disabled={cancelling || undefined} onClick={event => {
-            event.preventDefault();
-            if (!cancelling) cancel();
-          }}>{cancelling ? "Cancelling…" : "Cancel"}</a>}
-          {restoring && cancelError && <div role="alert" className="result-error">{cancelError}</div>}
-        </div>}
-      </div>
-      <div><strong>{selection.has("/") ? "Entire snapshot selected" : `${selection.size} file${selection.size === 1 ? "" : "s"} / folder${selection.size === 1 ? "" : "s"} selected`}</strong></div>
-    </section>
+    <RestoreSelection selection={selection} disabled={busy || mountBusy || !!loading.size}
+      restoring={restoring} setRestoring={setRestoring} restore={restore} cancel={cancel} cancelling={cancelling} cancelError={cancelError} />
   </section>;
 }

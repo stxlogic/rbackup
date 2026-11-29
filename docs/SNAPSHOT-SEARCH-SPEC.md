@@ -18,9 +18,9 @@
 
 ## Results and recovery
 
-- Plain-text search uses Restic Find to narrow matches and checks candidates against the requested match target. Regex and literal patterns that cannot be represented as a Find pattern scan the snapshot listing. The inline message shows which snapshot is being searched and provides a **Cancel** action. A progress bar tracks snapshots processed in a multi-snapshot search. A single-snapshot search shows a status message because Restic does not report its completion percentage. Matches already shown remain visible after cancellation.
+- Plain-text search uses Restic Find to narrow matches and checks candidates against the requested match target. Regex and literal patterns that cannot be represented as a Find pattern scan the snapshot listing. The inline message shows which snapshot is being searched and provides a **Cancel** action. A progress bar tracks snapshots processed in a multi-snapshot search. A single-snapshot search shows a status message because Restic does not report its completion percentage. Matches already shown remain visible after cancellation. Search continues while using other tabs or editing backup settings. Other Restic operations become available after the active search finishes or is cancelled.
 - Matches appear while each snapshot is being searched and are grouped by snapshot, with up to 500 matches per snapshot. A path that appears in several snapshots is listed in each relevant group.
-- Selecting a match opens the snapshot browser with that file or folder selected for restore.
+- Check matches from one snapshot and use **Restore selected** to recover them directly from Find. To restore another snapshot, clear the selection and choose a new empty destination.
 - Invalid regular expressions are reported before Restic runs. Snapshot listing failures identify the affected snapshot and leave successful results available.
 
 ## Acceptance checks
@@ -29,4 +29,4 @@
 - Search a full path and verify that its parent components can match.
 - Enable regex and verify an anchored pattern and an invalid pattern.
 - Search one, selected, and all snapshots. Apply a history filter and verify that it does not change the **All snapshots** scope.
-- Cancel a multi-snapshot search, open a completed result, and verify that the correct snapshot and path are selected for restore.
+- Cancel a multi-snapshot search, check a completed result, and verify that Find restores the selected path from the correct snapshot.

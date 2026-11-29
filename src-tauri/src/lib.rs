@@ -50,6 +50,10 @@ async fn scheduler_action(
                     return serde_json::to_value(scheduler::status(&profile_id)?)
                         .map_err(|e| e.to_string());
                 }
+                "last_run" => {
+                    return serde_json::to_value(scheduler::read_state(&profile_id)?)
+                        .map_err(|e| e.to_string());
+                }
                 "cancel" => scheduler::cancel(&profile_id)?,
                 "remove" => scheduler::remove(&profile_id)?,
                 "save" | "sync" => {
@@ -78,7 +82,7 @@ async fn scheduler_action(
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (profile_id, profile, schedule);
-        if action == "sync" || action == "remove" {
+        if matches!(action.as_str(), "sync" | "remove" | "last_run") {
             return Ok(serde_json::Value::Null);
         }
         Err("Scheduled backups require Linux systemd user services, macOS launchd, or Windows Task Scheduler. Manual backups remain available.".into())

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { getTauriVersion } from "@tauri-apps/api/app";
 import "./App.css";
 import { loadProfiles, type Profile } from "./profiles";
 import { isMissingRepository, pendingPasswordFile } from "./repositoryConnection";
@@ -12,7 +13,7 @@ import RcloneSetup from "./RcloneSetup";
 import RepositoryDialog from "./RepositoryDialog";
 import SftpSetup from "./SftpSetup";
 import S3Setup from "./S3Setup";
-import { schedulerAction } from "./scheduler";
+import { schedulerAction, type ScheduledRun } from "./scheduler";
 
 type MountedSnapshot = { snapshot: string; path: string; repository: string };
 type Result = { stdout: string; stderr: string; code: number; interruptedMaintenance?: string };
@@ -102,7 +103,7 @@ function App() {
     function navigate(name: string, focusRepositoryName = false) {
         if (browseNavigationLocked) return;
         if (browsing && listing && !chosenMountPath) void invoke("cancel_restic").catch(() => {});
-        setSnapshotView("history");
+        if (snapshotView !== "find") setSnapshotView("history");
         setTab(name);
         if (name !== "Snapshots") setQuery("");
         focusPage(focusRepositoryName);
@@ -145,7 +146,11 @@ function App() {
     const [mountBusy, setMountBusy] = useState(false);
     const [listing, setListing] = useState(false);
     const [searching, setSearching] = useState(false);
-    const [searchResultPath, setSearchResultPath] = useState("");
+    const searchActive = useRef(false);
+    function updateSearching(active: boolean) {
+        searchActive.current = active;
+        setSearching(active);
+    }
     const [query, setQuery] = useState("");
     const [busy, setBusy] = useState("");
     const [cancelling, setCancelling] = useState(false);
@@ -162,6 +167,24 @@ function App() {
     const [confirmation, setConfirmation] = useState("");
     const [stats, setStats] = useState<{ total_size?: number; total_file_count?: number } | null>(null);
     const desktop = isTauri();
+    const [resticVersion, setResticVersion] = useState("—");
+    const [tauriVersion, setTauriVersion] = useState("—");
+    useEffect(() => {
+        if (!desktop) return;
+        let current = true;
+        void invoke<Result>("run_restic", {
+            request: { operation: "version", repository: "", password: "", passwordFile: "" },
+        }).then(result => {
+            if (current) setResticVersion(result.code === 0
+                ? result.stdout.match(/^restic\s+(\S+)/)?.[1] ?? "Unavailable"
+                : "Unavailable");
+        }).catch(() => { if (current) setResticVersion("Unavailable"); });
+        void getTauriVersion()
+            .then(version => { if (current) setTauriVersion(version); })
+            .catch(() => { if (current) setTauriVersion("Unavailable"); });
+        return () => { current = false; };
+    }, [desktop]);
+
     const synchronizedProfiles = useRef(new Map<string, string>());
     const synchronization = useRef<Promise<void>>(Promise.resolve());
     const [scheduleSyncError, setScheduleSyncError] = useState("");
@@ -262,7 +285,7 @@ function App() {
     }
     /** Run and record one operation, reloading snapshots after a backup or prune. */
     async function run(operation: string, extra: Record<string, unknown> = {}, throwErrors = false) {
-        if (busy || searching || listing || mountBusy) return null;
+        if (busy || searchActive.current || listing || mountBusy) return null;
         const dryRun = extra.dryRun === true;
         const backupPreview = operation === "backup" && dryRun;
         const retentionPreview = operation === "forget" && dryRun;
@@ -349,6 +372,53 @@ function App() {
             setCancelError(error instanceof Error ? error.message : String(error));
         }
     }
+    const refreshedScheduledRuns = useRef(new Map<string, string>());
+    const scheduleRefresh = useRef({
+        repositoryKey: "",
+        idle: false,
+        probe: () => invokeRestic("probe"),
+    });
+    const repositoryKey = JSON.stringify([profile.id, profile.repository]);
+    scheduleRefresh.current = {
+        repositoryKey,
+        idle: connected && !busy && !listing && !mountBusy,
+        probe: () => invokeRestic("probe"),
+    };
+    useEffect(() => {
+        if (!desktop || !connected) return;
+        let disposed = false;
+        let polling = false;
+        const isCurrent = () => !disposed && scheduleRefresh.current.repositoryKey === repositoryKey;
+        const canRefresh = () => isCurrent() && scheduleRefresh.current.idle && !searchActive.current && !connectionPending.current;
+
+        async function poll() {
+            if (polling || !canRefresh()) return;
+            polling = true;
+            try {
+                const run = await schedulerAction<ScheduledRun | null>("last_run", profile.id);
+                if (!run || run.finished === null || !canRefresh()) return;
+                const completion = JSON.stringify([run.started, run.finished, run.state]);
+                if (refreshedScheduledRuns.current.get(repositoryKey) === completion) return;
+                setBusy("scheduled snapshot refresh");
+                try {
+                    const result = await scheduleRefresh.current.probe();
+                    if (result.code !== 0 || !isCurrent()) return;
+                    const data = JSON.parse(result.stdout) as Snapshot[] | null;
+                    if (data !== null && !Array.isArray(data)) return;
+                    setSnapshotList(data, true);
+                    setStats(null);
+                    refreshedScheduledRuns.current.set(repositoryKey, completion);
+                } finally {
+                    setBusy("");
+                }
+            } catch { /* Retry transient scheduler or repository failures on the next poll. */ }
+            finally { polling = false; }
+        }
+        void poll();
+        const timer = window.setInterval(() => void poll(), 5000);
+        return () => { disposed = true; window.clearInterval(timer); };
+    }, [desktop, connected, profile.id, repositoryKey]);
+
     function loadSnapshotList(stdout: string) {
         setSnapshotList(JSON.parse(stdout) as Snapshot[] | null);
     }
@@ -515,7 +585,7 @@ function App() {
     const chosen = browseSnapshots.find(item => item.id === selected);
     const browsing = tab === "Snapshots" && snapshotView === "browser" && !!chosen;
     const chosenMountPath = mountedHere?.snapshot === selected ? mountedHere.path : undefined;
-    const browseNavigationLocked = tab === "Snapshots" && (searching || (browsing && (!!busy || mountBusy)));
+    const browseNavigationLocked = tab === "Snapshots" && (busy === "restore" || (browsing && (!!busy || mountBusy)));
     async function searchSnapshot(snapshot: string, searchPattern: string, matchFullPath: boolean, literalSearch: boolean, preview: (entries: Entry[]) => void) {
         const matches = new Channel<Entry[]>(preview);
         const result = await invokeRestic("search_snapshot", { snapshot, searchPattern, matchFullPath, literalSearch }, matches);
@@ -523,18 +593,19 @@ function App() {
         if (result.code !== 0) throw new Error(result.stderr || result.stdout || `Search failed (exit ${result.code}).`);
         return JSON.parse(result.stdout) as SearchResult;
     }
+    async function restoreSnapshot(snapshot: string, restorePaths: string[], target: string) {
+        return !!await run("restore", { snapshot, target, restorePaths }, true);
+    }
     function switchSnapshotView(view: SnapshotView, focus = false) {
-        if (view === snapshotView || busy || searching || mountBusy) return;
+        if (view === snapshotView || busy || mountBusy || (searching && view === "browser")) return;
         if (browsing && listing && !chosenMountPath) void invoke("cancel_restic").catch(() => {});
         if (view === "browser" && !chosen && browseSnapshots[0]) {
             setSelected(browseSnapshots[0].id);
-            setSearchResultPath("");
         }
         setSnapshotView(view);
         if (focus) document.getElementById(`snapshot-tab-${view}`)?.focus();
     }
-    function openBrowser(snapshot: string, path = "") {
-        setSearchResultPath(path);
+    function openBrowser(snapshot: string) {
         setSelected(snapshot);
         setSnapshotView("browser");
         setTab("Snapshots");
@@ -554,7 +625,7 @@ function App() {
     const statusClass = `status${busy || notice ? " visible" : ""} status-${busy ? "progress" : noticeTone}`;
     const statusMessage = busy ? progressText : notice;
     function actionFeedback(...actions: string[]) {
-        if ((!busy && !notice) || feedbackTarget?.tab !== tab || !actions.includes(feedbackTarget.action)) return null;
+        if (busy === "scheduled snapshot refresh" || (!busy && !notice) || feedbackTarget?.tab !== tab || !actions.includes(feedbackTarget.action)) return null;
         const canCancel = !!busy && busy !== "profile removal";
         return <div className={`${statusClass} action-feedback`}>
             <span role="status">{statusMessage}</span>
@@ -587,7 +658,12 @@ function App() {
         <div className="brand"><img className="brand-mark" src="/rbackup.svg" alt="" width="40" height="40" /><div>rbackup<span>Backup Manager for Restic</span></div></div>
         <div className="nav-label">WORKSPACE</div>
         <nav aria-label="Main navigation">{["Overview", "Repository", "Backup", "Snapshots", "Maintenance", "Logs"].map((name, i) => <button key={name} className={tab === name ? "nav-item active" : "nav-item"} disabled={browseNavigationLocked} onClick={() => navigate(name)} aria-current={tab === name ? "page" : undefined}><span aria-hidden="true">{["◫", "▣", "↑", "◷", "⚙", "≡"][i]}</span>{name}</button>)}</nav>
-        <div className="sidebar-bottom"><span className="dot" /> Local desktop workspace<p>Encrypted backups.<br />Recovery you control.</p><button className="text-button" disabled={!!busy || listing || searching || mountBusy} onClick={() => void run("version")}>Check restic version ↗</button>{actionFeedback("version")}</div>
+        {searching && (tab !== "Snapshots" || snapshotView !== "find") && <button type="button" className="text-button background-search"
+            onClick={() => { setTab("Snapshots"); setSnapshotView("find"); focusPage(); }}>Search running · View results</button>}
+        <div className="sidebar-bottom">
+            <div>Restic {resticVersion}</div>
+            <div>Tauri {tauriVersion}</div>
+        </div>
     </>;
     return <div className="app-shell">
         <aside className="sidebar desktop-sidebar">{sidebarContents}</aside>
@@ -680,10 +756,10 @@ function App() {
                 <p>Pruning permanently removes unused data from the repository.</p>
                 <label>Type PRUNE to confirm<input value={pruneConfirmation} onChange={event => setPruneConfirmation(event.target.value)} autoComplete="off" /></label>
             </RepositoryDialog>
-            <fieldset hidden={tab === "Snapshots"} disabled={!!busy || listing || searching || mountBusy} className="workspace">
+            <fieldset hidden={tab === "Snapshots"} disabled={!!busy || listing || mountBusy || (searching && tab === "Repository")} className="workspace">
                 {tab === "Overview" && <>
                     <div className="metrics"><button type="button" className="snapshot-metric" onClick={() => navigate("Snapshots")}><span>AVAILABLE SNAPSHOTS</span><strong>{connected ? snapshots.length : "—"}</strong><small>{connected ? "In this repository" : "Connect to load snapshots"}</small></button><article><span>LATEST BACKUP</span><strong className="date-value">{snapshots.length ? new Date([...snapshots].sort((a, b) => b.time.localeCompare(a.time))[0].time).toLocaleDateString() : "—"}</strong><small>{snapshots.length ? "Most recent snapshot" : "No snapshot loaded"}</small></article><article><span>RESTORE SIZE</span><strong>{stats ? size(stats.total_size) : "—"}</strong><small>{stats ? `${stats.total_file_count ?? 0} files (all snapshots)` : "Load statistics below"}</small></article></div>
-                    <div className="columns"><section className="card"><div className="card-heading"><h2>Your backup workflow</h2><span className="badge">RESTIC POWERED</span></div>{[["01", "Connect a repository", "Set your storage location and unlock credentials.", "Repository"], ["02", "Create a snapshot", "Back up files with tags and exclusion patterns.", "Backup"], ["03", "Test your recovery", "Browse snapshots and restore into a new folder.", "Snapshots"]].map(([n, title, description, destination]) => <button className="workflow" key={n} onClick={() => navigate(destination)}><span className="step">{n}</span><div><strong>{title}</strong><p>{description}</p></div><span>→</span></button>)}</section><section className="card"><h2>Repository health</h2><p>Check the repository structure regularly, and run a full data check when you need deeper verification.</p><button onClick={() => void run("check")}>Run integrity check</button><button onClick={async () => { const r = await run("stats"); if (r) { try { setStats(JSON.parse(r.stdout)); } catch { setNoticeTone("error"); setNotice("Could not parse repository statistics."); } } }}>Load statistics</button>{actionFeedback("check", "stats")}<div className="tip">Keep your repository password somewhere safe. A backup is useful only if you can restore it.</div></section></div>
+                    <div className="columns"><section className="card"><div className="card-heading"><h2>Your backup workflow</h2><span className="badge">RESTIC POWERED</span></div>{[["01", "Connect a repository", "Set your storage location and unlock credentials.", "Repository"], ["02", "Create a snapshot", "Back up files with tags and exclusion patterns.", "Backup"], ["03", "Test your recovery", "Browse snapshots and restore into a new folder.", "Snapshots"]].map(([n, title, description, destination]) => <button className="workflow" key={n} onClick={() => navigate(destination)}><span className="step">{n}</span><div><strong>{title}</strong><p>{description}</p></div><span>→</span></button>)}</section><section className="card"><h2>Repository health</h2><p>Check the repository structure regularly, and run a full data check when you need deeper verification.</p><button disabled={searching} onClick={() => void run("check")}>Run integrity check</button><button disabled={searching} onClick={async () => { const r = await run("stats"); if (r) { try { setStats(JSON.parse(r.stdout)); } catch { setNoticeTone("error"); setNotice("Could not parse repository statistics."); } } }}>Load statistics</button>{actionFeedback("check", "stats")}<div className="tip">Keep your repository password somewhere safe. A backup is useful only if you can restore it.</div></section></div>
                 </>}
                 {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2><p>Repository settings save automatically on this device.</p>{repositoryType === "sftp" && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} value={profile.name} onChange={e => update("name", e.target.value)} /></label>
                 <label className="repository-type">Repository type
@@ -705,7 +781,7 @@ function App() {
                 <p>Use an absolute local path or a Restic backend URL. Remote storage credentials are inherited from the app’s environment.</p>
                 <div className="actions"><button className="primary" disabled={!locationMatchesType || !profile.repository.trim()} onClick={() => void refresh()}>Connect repository</button>
                     {profiles.length > 1 && <button className="danger" onClick={() => removeDialog.current?.showModal()}>Remove repository</button>}</div>{actionFeedback("repository")}</section>}
-                {tab === "Backup" && <section className="card form-card"><h2>Create a backup</h2><label>Source paths · one absolute path per line<textarea rows={5} placeholder={"/home/you/Documents\n/home/you/Pictures"} value={profile.sources} onChange={e => update("sources", e.target.value)} /></label><div className="form-grid"><label>Exclude patterns · one per line<textarea rows={4} placeholder={"*.tmp\n**/node_modules"} value={profile.excludes} onChange={e => update("excludes", e.target.value)} /></label><label>Tags · one per line<textarea rows={4} placeholder={"documents\nmanual"} value={profile.tags} onChange={e => update("tags", e.target.value)} /></label></div><label className="checkbox"><input type="checkbox" role="switch" checked={dryRun} onChange={e => setDryRun(e.target.checked)} /> Dry run · preview without creating a snapshot</label><div className="actions"><button className="primary" onClick={() => void run("backup", { dryRun })}>{dryRun ? "Preview backup" : "Back up now"} ↑</button></div>{actionFeedback("backup")}<p>Sources must exist on this computer. Snapshots reload automatically after a backup.</p></section>}
+                {tab === "Backup" && <section className="card form-card"><h2>Create a backup</h2><label>Source paths · one absolute path per line<textarea rows={5} placeholder={"/home/you/Documents\n/home/you/Pictures"} value={profile.sources} onChange={e => update("sources", e.target.value)} /></label><div className="form-grid"><label>Exclude patterns · one per line<textarea rows={4} placeholder={"*.tmp\n**/node_modules"} value={profile.excludes} onChange={e => update("excludes", e.target.value)} /></label><label>Tags · one per line<textarea rows={4} placeholder={"documents\nmanual"} value={profile.tags} onChange={e => update("tags", e.target.value)} /></label></div><label className="checkbox"><input type="checkbox" role="switch" checked={dryRun} onChange={e => setDryRun(e.target.checked)} /> Dry run · preview without creating a snapshot</label><div className="actions"><button className="primary" disabled={searching} onClick={() => void run("backup", { dryRun })}>{dryRun ? "Preview backup" : "Back up now"} ↑</button></div>{actionFeedback("backup")}<p>Sources must exist on this computer. Snapshots reload automatically after a backup.</p></section>}
                 {tab === "Maintenance" && <><section className="card form-card"><h2>Automatic maintenance</h2>
                     <label className="checkbox"><input type="checkbox" role="switch" checked={!!profile.maintenance} onChange={e => update("maintenance", e.target.checked ? { ...policy, readData: false } : undefined)} />After each successful backup: check integrity, apply retention, then prune</label>
                     <p>Applies to manual and scheduled backups. Dry runs and unsuccessful backups skip maintenance. A failed step stops the remaining steps. Settings save automatically for this repository.</p>
@@ -714,7 +790,7 @@ function App() {
                         <div className="retention-grid">{(["keepLast", "keepDaily", "keepWeekly", "keepMonthly"] as const).map((key, i) => <label key={key}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={profile.maintenance![key]} onChange={e => update("maintenance", { ...profile.maintenance!, [key]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) })} /></label>)}</div>
                         <p className="result-warning">Automatic retention deletes snapshots outside this policy; pruning reclaims their unused storage. Keep at least one retention count above zero.</p>
                     </>}
-                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><label className="checkbox"><input type="checkbox" role="switch" checked={readData} onChange={e => setReadData(e.target.checked)} /> Read and verify all stored data</label><button onClick={() => void run("check", { readData })}>Run integrity check</button>{actionFeedback("check")}</section><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setSnapshotView("history"); setStats(null); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
+                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><label className="checkbox"><input type="checkbox" role="switch" checked={readData} onChange={e => setReadData(e.target.checked)} /> Read and verify all stored data</label><button disabled={searching} onClick={() => void run("check", { readData })}>Run integrity check</button>{actionFeedback("check")}</section><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button disabled={searching} onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={searching || preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setSnapshotView("history"); setStats(null); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" disabled={searching} onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
             </fieldset>
             {tab === "Logs" && <>
                 <section className="card output-card"><h2>Operation output</h2>
@@ -724,24 +800,24 @@ function App() {
                     {activity.map((a, i) => <div className="activity" key={i}><span>{a.time} · {a.operation}</span><span className={`result-${a.tone}`}>{a.result}</span></div>)}
                 </section>}
             </>}
-            {(tab === "Backup" || tab === "Logs") && <SchedulePanel key={profile.id} profile={profile} busy={!!busy || searching} beforeSave={flushScheduleProfiles} showLogs={tab === "Logs"} openLogs={() => navigate("Logs")} />}
-            {tab === "Snapshots" && <section className="snapshot-workspace">
+            {(tab === "Backup" || tab === "Logs") && <SchedulePanel key={profile.id} profile={profile} busy={!!busy} beforeSave={flushScheduleProfiles} showLogs={tab === "Logs"} openLogs={() => navigate("Logs")} />}
+            <section className="snapshot-workspace" hidden={tab !== "Snapshots"}>
                 <div className="snapshot-tabs" role="tablist" aria-label="Snapshot views">
                     {snapshotViews.map(([view, label], index) => <button key={view} type="button" role="tab"
                         id={`snapshot-tab-${view}`} aria-controls={`snapshot-panel-${view}`} aria-selected={snapshotView === view}
-                        tabIndex={snapshotView === view ? 0 : -1} aria-disabled={snapshotView !== view && (!!busy || searching || mountBusy) || undefined}
+                        tabIndex={snapshotView === view ? 0 : -1} aria-disabled={snapshotView !== view && (!!busy || mountBusy || (searching && view === "browser")) || undefined}
                         onClick={() => switchSnapshotView(view)}
                         onKeyDown={event => {
                             const count = snapshotViews.length;
                             const next = ({ ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 } as Record<string, number>)[event.key];
                             if (next === undefined) return;
                             event.preventDefault();
-                            switchSnapshotView(snapshotViews[next][0], true);
+                            switchSnapshotView(snapshotViews[searching && snapshotViews[next][0] === "browser" ? (event.key === "ArrowRight" ? 2 : 0) : next][0], true);
                         }}>{label}</button>)}
                 </div>
                 <div id="snapshot-panel-history" role="tabpanel" aria-labelledby="snapshot-tab-history"
                     className="card snapshot-panel snapshot-panel-history" hidden={snapshotView !== "history"}>
-                    <fieldset disabled={!!busy || listing || searching || mountBusy} className="workspace snapshot-history">
+                    <fieldset disabled={!!busy || listing || mountBusy} className="workspace snapshot-history">
                         <div className="card-heading">
                             <h2>Snapshot history <span className="count">{snapshots.length}</span></h2>
                             <div className="snapshot-actions snapshot-filter">
@@ -757,19 +833,25 @@ function App() {
                                     <tbody>{filtered.map(snapshot => {
                                         const label = snapshot.short_id || snapshot.id.slice(0, 8);
                                         const isMounted = mounted?.repository === profile.repository && mounted.snapshot === snapshot.id;
-                                        return <tr key={snapshot.id} className={selected === snapshot.id ? "selected" : ""}>
-                                            <td><code>{label}</code></td>
+                                        return <tr key={snapshot.id} className={`snapshot-history-row${selected === snapshot.id ? " selected" : ""}`}
+                                            onClick={event => {
+                                                if (!busy && !listing && !mountBusy && !(event.target as Element).closest("button")) {
+                                                    setSelected(snapshot.id);
+                                                }
+                                            }}>
+                                            <td><button type="button" className="snapshot-select" aria-label={`Select snapshot ${label}`}
+                                                aria-pressed={selected === snapshot.id} onClick={() => setSelected(snapshot.id)}><code>{label}</code></button></td>
                                             <td>{new Date(snapshot.time).toLocaleString()}</td>
                                             <td>{snapshot.hostname}<small>{snapshot.paths.join(", ")}</small></td>
                                             <td>{snapshot.tags?.join(", ") || "—"}</td>
                                             <td><div className="snapshot-actions">
-                                                <button type="button" title="Browse / restore" aria-label={`Browse or restore snapshot ${label}`} onClick={() => openBrowser(snapshot.id)}>
+                                                <button type="button" title="Browse / restore" aria-label={`Browse or restore snapshot ${label}`} disabled={searching} onClick={() => openBrowser(snapshot.id)}>
                                                     <FolderIcon />
                                                 </button>
-                                                <button type="button" title={isMounted ? "Snapshot mounted" : "Mount snapshot"} aria-label={isMounted ? `Snapshot ${label} is mounted` : `Mount snapshot ${label}`} disabled={!connected || isMounted} onClick={() => void mountAction("start", snapshot.id)}>
+                                                <button type="button" title={isMounted ? "Snapshot mounted" : "Mount snapshot"} aria-label={isMounted ? `Snapshot ${label} is mounted` : `Mount snapshot ${label}`} disabled={searching || !connected || isMounted} onClick={() => void mountAction("start", snapshot.id)}>
                                                     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M12 11V3m-4 4 4-4 4 4M16 17.5h2" /></svg>
                                                 </button>
-                                                <button type="button" className="danger" title="Delete snapshot" aria-label={`Delete snapshot ${label}`} disabled={!connected || mounted?.repository === profile.repository} onClick={() => { setSnapshotToDelete(snapshot); deleteDialog.current?.showModal(); }}>
+                                                <button type="button" className="danger" title="Delete snapshot" aria-label={`Delete snapshot ${label}`} disabled={searching || !connected || mounted?.repository === profile.repository} onClick={() => { setSnapshotToDelete(snapshot); deleteDialog.current?.showModal(); }}>
                                                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7" /></svg>
                                                 </button>
                                             </div></td>
@@ -783,28 +865,28 @@ function App() {
                     className="card snapshot-panel snapshot-panel-browser" hidden={snapshotView !== "browser"}>
                     {!chosen && <p className="empty">{connected ? "No snapshots to browse." : "Connect to a repository to browse snapshots."}</p>}
                     {browsing && chosen && <SnapshotBrowser
-                        key={JSON.stringify([active, chosen.id, chosenMountPath, searchResultPath])} snapshot={chosen}
+                        key={JSON.stringify([active, chosen.id, chosenMountPath])} snapshot={chosen}
                         snapshotPicker={<label className="dropdown">Snapshot<select value={chosen.id} disabled={!!busy || listing || searching || mountBusy}
-                            onChange={event => { setSelected(event.target.value); setSearchResultPath(""); }}>
+                            onChange={event => setSelected(event.target.value)}>
                             {browseSnapshots.map(item => <option key={item.id} value={item.id}>
                                 {item.short_id || item.id.slice(0, 8)} · {item.hostname}{item.time ? ` · ${new Date(item.time).toLocaleString()}` : ""}
                             </option>)}
                         </select></label>}
-                        initialPath={searchResultPath}
                         loadDirectory={loadDirectory} busy={!!busy} mountBusy={mountBusy}
                         mountFeedback={actionFeedback("mount")} mountedPath={chosenMountPath} unmount={chosenMountPath ? () => void mountAction("stop") : undefined}
                         mount={() => void mountAction("start", chosen.id)} cancel={cancelOperation} cancelling={cancelling} cancelError={cancelError}
-                        restore={async (restorePaths, destination) => !!await run("restore", { snapshot: chosen.id, target: destination, restorePaths }, true)} />}
+                        restore={(paths, destination) => restoreSnapshot(chosen.id, paths, destination)} />}
                 </div>
                 <div id="snapshot-panel-find" role="tabpanel" aria-labelledby="snapshot-tab-find"
                     className="card snapshot-panel snapshot-panel-find" hidden={snapshotView !== "find"}>
                     {connected ? <SnapshotSearch key={`${profile.id}:${profile.repository}`} snapshots={snapshots}
-                        disabled={!!busy || listing || mountBusy} setSearching={setSearching}
+                        disabled={!!busy || listing || mountBusy} setSearching={updateSearching}
                         cancel={() => invoke<boolean>("cancel_restic", { searchOnly: true })}
-                        search={searchSnapshot} open={openBrowser} />
+                        search={searchSnapshot} restore={restoreSnapshot}
+                        cancelRestore={cancelOperation} cancellingRestore={cancelling} restoreCancelError={cancelError} />
                         : <p className="empty">Connect to a repository to search snapshots.</p>}
                 </div>
-            </section>}
+            </section>
             {/* <footer>rbackup · Backup Manager for Restic <span>Local control · Encrypted storage · Verified recovery</span></footer> */}
             </div>
 

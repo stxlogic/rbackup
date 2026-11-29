@@ -153,7 +153,7 @@ fn state_path(id: &str) -> Result<PathBuf, String> {
     Ok(directory()?.join(format!("{id}.status.json")))
 }
 
-fn read_state(id: &str) -> Result<Option<RunState>, String> {
+pub(crate) fn read_state(id: &str) -> Result<Option<RunState>, String> {
     match fs::read(state_path(id)?) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)

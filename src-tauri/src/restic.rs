@@ -343,6 +343,15 @@ pub fn execute_with_previews(
     r: Request,
     mut preview: Option<MatchBatch>,
 ) -> Result<Output, String> {
+    // Reading the executable version does not access a repository.
+    if r.operation == "version" {
+        return run_command(
+            &r,
+            arguments(&r)?,
+            &AtomicBool::new(false),
+            Path::new("restic"),
+        );
+    }
     // Keep the IPC guard as well as the cross-process lock.
     static JOB: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = JOB
@@ -1172,7 +1181,7 @@ mod tests {
     #[test]
     fn manual_operations_observe_the_cross_process_lock() {
         if std::env::var_os("TBM_MANUAL_LOCK_CHILD").is_some() {
-            let r = request(Path::new("/unused"), "version");
+            let r = request(Path::new("/unused"), "probe");
             let error = execute(r)
                 .err()
                 .expect("manual work must not overlap a headless job");

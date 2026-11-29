@@ -127,19 +127,21 @@ summary:focus-visible {
 .nav-item {
     width: 100%;
     display: flex;
+    align-items: center;
     gap: 15px;
     text-align: left;
     background: transparent;
     border: 0;
     color: #cbcbcb;
-    padding: 13px 15px;
+    padding: 0 15px;
     margin-bottom: 6px;
     font-weight: 500
 }
 
 .nav-item span {
     font-size: 20px;
-    width: 22px;
+    flex: 0 0 22px;
+    text-align: center;
     line-height: 22px
 }
 
@@ -156,12 +158,10 @@ summary:focus-visible {
 .sidebar-bottom {
     margin-top: auto;
     font-size: 11px;
-    padding: 25px 10px 0
-}
-
-.sidebar-bottom p {
-    color: #a6a6a6;
-    line-height: 1.8
+    padding: 25px 10px 0;
+    color: #b8b8b8;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.8;
 }
 
 .dot {
@@ -226,7 +226,7 @@ header {
 }
 
 h1 {
-    font-size: 31px;
+    font-size: 24px;
     font-weight: 600;
     letter-spacing: -1px;
     margin: 7px 0
@@ -322,7 +322,12 @@ h3 {
     font-weight: inherit
 }
 
-.snapshot-metric:hover>span,
+.snapshot-metric:disabled {
+    opacity: 1;
+    cursor: default;
+}
+
+.snapshot-metric:enabled:hover>span,
 .snapshot-metric:focus-visible>span {
     text-decoration: underline
 }
@@ -562,33 +567,6 @@ tr.selected {
     text-align: center;
     color: #909090;
     font-size: 13px
-}
-
-.file-list {
-    max-height: 350px;
-    overflow: auto
-}
-
-.file-list button {
-    display: flex;
-    justify-content: space-between;
-    width: 100%;
-    text-align: left;
-    gap: 20px;
-    border: 0;
-    border-bottom: 1px solid #efefef;
-    border-radius: 0;
-    font-size: 11px;
-    font-weight: 400
-}
-
-.file-list button span {
-    overflow-wrap: anywhere
-}
-
-.file-list small {
-    white-space: nowrap;
-    color: #898989
 }
 
 .output-card {
@@ -971,16 +949,16 @@ button:focus-visible {
     color: #cecece;
 }
 
-:root[data-theme="dark"] :is(p, .breadcrumb, .profile-bar code, .eyebrow, .metrics :is(article, .snapshot-metric) > span, .metrics small, td small, .tip, .count, .empty, .file-list small, summary, footer) {
+:root[data-theme="dark"] :is(p, .breadcrumb, .profile-bar code, .eyebrow, .metrics :is(article, .snapshot-metric) > span, .metrics small, td small, .tip, .count, .empty, summary, footer) {
     color: #b8b8b8;
 }
 
-:root[data-theme="dark"] :is(.workflow, .file-list button) {
+:root[data-theme="dark"] .workflow {
     background: transparent;
     border-color: #434343;
 }
 
-:root[data-theme="dark"] :is(.workflow:hover, .file-list button:hover, tr.selected) {
+:root[data-theme="dark"] :is(.workflow:hover, tr.selected) {
     background: #393939;
 }
 
@@ -1216,6 +1194,20 @@ button:focus-visible {
     scrollbar-gutter: stable;
 }
 
+.snapshot-history-row { cursor: pointer; }
+.snapshot-history-row:hover:not(.selected) {
+    background: #f3f6fa;
+}
+:root[data-theme="dark"] .snapshot-history-row:hover:not(.selected) { background: #333; }
+:root .snapshot-history-row .snapshot-select {
+    height: auto;
+    padding: 2px 4px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-weight: inherit;
+}
+
 .snapshot-history-list th {
     position: sticky;
     top: 0;
@@ -1445,9 +1437,9 @@ body {
 }
 
 .tree-row input[type="checkbox"] {
-    flex: 0 0 16px;
-    width: 16px;
-    height: 16px;
+    flex: 0 0 auto;
+    width: auto;
+    height: auto;
     padding: 0;
     margin: 0 6px;
     accent-color: #3269a8;
@@ -2012,9 +2004,20 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 
 .snapshot-search-content {
-    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0 24px 12px;
+}
+
+.snapshot-search-content > :not(.snapshot-search-results) { flex-shrink: 0; }
+
+.snapshot-search-results {
+    flex: 1 1 var(--snapshot-files-min-height);
+    contain: size;
+    min-height: var(--snapshot-files-min-height);
+    height: var(--snapshot-files-min-height);
     overflow: auto;
-    padding: 0 24px 24px;
+    scrollbar-gutter: stable;
 }
 
 @media (max-width: 720px) {
@@ -2022,6 +2025,34 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
         padding-inline: 12px;
     }
 }
+
+.snapshot-result-list {
+    margin-block: 8px;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    background: white;
+    scrollbar-gutter: stable;
+}
+
+:root[data-theme="dark"] .snapshot-result-list {
+    background: #292929;
+    border-color: #444;
+}
+
+.snapshot-result-row {
+    min-width: 0;
+    padding-inline-start: 8px;
+}
+.snapshot-result-row .tree-name,
+.snapshot-result-row .tree-name > span:last-child { min-width: 0; }
+
+@media (max-width: 720px) {
+    .snapshot-result-row { flex-wrap: wrap; row-gap: 0; }
+    .snapshot-result-row .tree-name { flex-basis: 45%; }
+    .snapshot-result-row :is(.tree-size, .tree-modified) { width: auto; }
+}
+
+.restore-clear { margin-inline-start: 12px; }
 
 .snapshot-search-list { height: auto; }
 
@@ -2071,6 +2102,9 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     gap: 8px;
 }
 
+.snapshot-workspace[hidden] { display: none; }
+.background-search { align-self: flex-start; margin-inline: 10px; text-align: start; }
+
 .snapshot-tabs {
     display: flex;
     flex-wrap: wrap;
@@ -2078,7 +2112,7 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     gap: 4px 12px;
 }
 
-.snapshot-tabs [role="tab"] {
+:root .snapshot-tabs button[role="tab"] {
     background: transparent;
     color: inherit;
     border: 0;
@@ -2089,7 +2123,7 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     font-weight: 500;
 }
 
-.snapshot-tabs [role="tab"][aria-selected="true"] {
+:root .snapshot-tabs button[role="tab"][aria-selected="true"] {
     border-bottom-color: var(--primary-blue);
     font-weight: 700;
 }
@@ -2109,6 +2143,8 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 
 .snapshot-panel-history { padding: 16px; }
 .snapshot-panel-find { overflow: auto; }
+.snapshot-panel-find > .snapshot-search-content { flex: 1 0 auto; }
+.snapshot-panel-find > .browser-restore { flex-shrink: 0; }
 .snapshot-browser-picker {
     justify-content: flex-start;
     align-items: flex-end;
@@ -2123,8 +2159,10 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 .snapshot-browser-page { flex: 1; min-height: 0; }
 
+:root { --snapshot-files-min-height: clamp(100px, 42vh, 360px); }
+
 .snapshot-browser-page .browser-files {
-    min-height: clamp(100px, 42vh, 360px);
+    min-height: var(--snapshot-files-min-height);
     margin-top: 12px;
 }
 

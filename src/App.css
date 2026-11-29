@@ -2124,8 +2124,7 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 .snapshot-browser-page { flex: 1; min-height: 0; }
 
 .snapshot-browser-page .browser-files {
-    flex-basis: 100px;
-    height: 100px;
+    min-height: clamp(100px, 42vh, 360px);
     margin-top: 12px;
 }
 

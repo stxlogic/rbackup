@@ -2064,18 +2064,27 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     accent-color: currentColor;
 }
 
-.breadcrumb button {
+:root .snapshot-breadcrumb button {
     padding: 0;
     border: 0;
     background: transparent;
     color: inherit;
     font: inherit;
+    text-decoration: none;
+}
+
+:root .snapshot-breadcrumb button:hover {
+    background: transparent;
     text-decoration: underline;
 }
 
 .breadcrumb strong {
     color: inherit;
     font-weight: 700;
+}
+
+.snapshot-breadcrumb strong {
+    font-weight: inherit;
 }
 
 .breadcrumb span {

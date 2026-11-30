@@ -583,6 +583,7 @@ function App() {
         ? [...snapshots, { id: mountedHere.snapshot, short_id: mountedHere.snapshot.slice(0, 8), hostname: "Read-only mount", time: "", paths: [] }]
         : snapshots;
     const chosen = browseSnapshots.find(item => item.id === selected);
+    const finding = tab === "Snapshots" && snapshotView === "find";
     const browsing = tab === "Snapshots" && snapshotView === "browser" && !!chosen;
     const chosenMountPath = mountedHere?.snapshot === selected ? mountedHere.path : undefined;
     const browseNavigationLocked = tab === "Snapshots" && (busy === "restore" || (browsing && (!!busy || mountBusy)));
@@ -683,10 +684,11 @@ function App() {
                             <path d="M4 6h16M4 12h16M4 18h16" />
                         </svg>
                     </button>
-                    <div className="breadcrumb" role="navigation" aria-label="Breadcrumb">
+                    <div className={tab === "Snapshots" ? "breadcrumb snapshot-breadcrumb" : "breadcrumb"} role="navigation" aria-label="Breadcrumb">
                         Workspace <span aria-hidden="true">/</span>{" "}
-                        {browsing ? <><button type="button" disabled={browseNavigationLocked} onClick={() => navigate("Snapshots")}>Snapshots</button>
-                            <span aria-hidden="true">/</span><strong aria-current="page">Browse</strong></>
+                        {tab === "Snapshots" && snapshotView !== "history" ? <>
+                            <button type="button" disabled={!!busy || mountBusy} onClick={() => switchSnapshotView("history", true)}>Snapshots</button>{" "}
+                            <span aria-hidden="true">/</span>{" "}<strong aria-current="page">{snapshotView === "find" ? "Find" : "Browse"}</strong></>
                             : <strong aria-current="page">{tab}</strong>}
                     </div>
                 </div>
@@ -728,8 +730,8 @@ function App() {
             <div className={`main-content${tab === "Snapshots" ? (snapshotView === "browser" ? " snapshot-browser-view" : " snapshot-history-view") : ""}`} ref={mainContent} role="region" aria-label="Workspace content" tabIndex={0}>
             <div className="page-heading"><div>
                 {/* <div className="eyebrow">YOUR DATA, PROTECTED</div> */}
-                <h1 ref={pageHeading} tabIndex={-1}>{browsing ? "Browse snapshot" : tab === "Snapshots" && snapshotView === "find" ? "Search Snapshots" : tab === "Overview" ? "Backup overview" : tab}</h1>
-                <p>{browsing ? "Expand folders and check the files or folders to recover. Selecting a folder includes its contents." : ({ Overview: "A clear view of your backups, from source to recovery.", Repository: "Connect to an existing repository or create an encrypted one.", Backup: "Choose what matters. Keep a recoverable copy.", Snapshots: "Explore your history and bring your files back.", Maintenance: "Check integrity and manage your retention policy.", Logs: "Review command output and recent runs." } as Record<string, string>)[tab]}</p>
+                <h1 ref={pageHeading} tabIndex={-1}>{browsing ? "Browse snapshot" : finding ? "Search Snapshots" : tab === "Overview" ? "Backup overview" : tab}</h1>
+                <p>{browsing ? "Expand folders and check the files or folders to recover. Selecting a folder includes its contents." : finding ? "Find files and folders by name or path across your snapshots." : ({ Overview: "A clear view of your backups, from source to recovery.", Repository: "Connect to an existing repository or create an encrypted one.", Backup: "Choose what matters. Keep a recoverable copy.", Snapshots: "Explore your history and bring your files back.", Maintenance: "Check integrity and manage your retention policy.", Logs: "Review command output and recent runs." } as Record<string, string>)[tab]}</p>
             </div></div>
             {!desktop && <div className="banner">Interface preview · Run the Tauri desktop app to connect to restic.</div>}
             <div className="profile-bar" hidden>

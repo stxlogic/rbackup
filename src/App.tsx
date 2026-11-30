@@ -51,8 +51,8 @@ const size = (n = 0) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixe
 
 const snapshotViews = [
     ["history", "Snapshots"],
-    ["browser", "Snapshot browser"],
-    ["find", "Snapshot find"],
+    ["browser", "Browser"],
+    ["find", "Find"],
 ] as const;
 type SnapshotView = typeof snapshotViews[number][0];
 

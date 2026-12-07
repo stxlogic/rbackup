@@ -5,6 +5,7 @@ import "./App.css";
 import { loadProfiles, type Profile } from "./profiles";
 import { isMissingRepository, pendingPasswordFile } from "./repositoryConnection";
 import FolderIcon from "./FolderIcon";
+import HealthStatus, { CheckMenu, type HealthCheck } from "./HealthStatus";
 import SnapshotSearch from "./SnapshotSearch";
 import SnapshotBrowser, { type Entry, type SearchResult, type Snapshot } from "./SnapshotBrowser";
 import SchedulePanel from "./SchedulePanel";
@@ -16,7 +17,28 @@ import S3Setup from "./S3Setup";
 import { schedulerAction, type ScheduledRun } from "./scheduler";
 
 type MountedSnapshot = { snapshot: string; path: string; repository: string };
-type Result = { stdout: string; stderr: string; code: number; interruptedMaintenance?: string };
+type Result = { stdout: string; stderr: string; code: number; interruptedMaintenance?: string; repositoryId?: string };
+const backupSteps = {
+    prepare: "Preparing backup…",
+    unlock: "Checking repository locks…",
+    backup: "Backing up files…",
+    check: "Verifying repository structure…",
+    check_data: "Verifying all backup data…",
+    verify_snapshot_data: "Verifying new snapshot data…",
+    forget: "Applying snapshot retention…",
+    prune: "Pruning unused data…",
+    stats: "Refreshing repository statistics…",
+    reload: "Reloading snapshots…",
+};
+type BackupStep = keyof typeof backupSteps;
+
+type RepositoryHealth = {
+    repository: HealthCheck | null;
+    attempt: HealthCheck | null;
+    snapshotChecks: Record<string, HealthCheck>;
+    stats?: { time: number; total_size: number; total_file_count: number } | null;
+};
+
 const repositoryTypes = {
     local: "Local",
     sftp: "SFTP",
@@ -66,14 +88,19 @@ function App() {
             return saved === "light" || saved === "dark" ? saved : "system";
         } catch { return "system"; }
     });
+    const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+    const darkTheme = theme === "system" ? systemDark : theme === "dark";
     useEffect(() => {
-        const system = window.matchMedia("(prefers-color-scheme: dark)");
-        const apply = () => { document.documentElement.dataset.theme = theme === "system" ? (system.matches ? "dark" : "light") : theme; };
-        apply();
+        const preference = window.matchMedia("(prefers-color-scheme: dark)");
+        const update = () => setSystemDark(preference.matches);
+        update();
+        preference.addEventListener("change", update);
+        return () => preference.removeEventListener("change", update);
+    }, []);
+    useEffect(() => {
+        document.documentElement.dataset.theme = darkTheme ? "dark" : "light";
         try { localStorage.setItem("restic-theme", theme); } catch { /* Theme still works without storage. */ }
-        system.addEventListener("change", apply);
-        return () => system.removeEventListener("change", apply);
-    }, [theme]);
+    }, [darkTheme, theme]);
     const [profiles, setProfiles] = useState<Profile[]>(load);
     const [active, setActive] = useState(() => {
         try {
@@ -85,9 +112,27 @@ function App() {
         try { localStorage.setItem("restic-active-profile", active); } catch { /* Selection still works without storage. */ }
     }, [active]);
     const profile = profiles.find(p => p.id === active)!;
+    const repositoryKey = JSON.stringify([profile.id, profile.repository]);
+    const [healthRepository, setHealthRepository] = useState<{ key: string; id?: string }>();
+    const repositoryId = healthRepository?.key === repositoryKey ? healthRepository.id : rememberedRepositoryId();
+    function rememberedRepositoryId() {
+        try {
+            const [location, id] = JSON.parse(localStorage.getItem(`restic-repository-id:${profile.id}`) ?? "[]");
+            if (location === profile.repository && typeof id === "string" && /^[a-f0-9]{64}$/i.test(id)) return id;
+        } catch { /* Reconnecting can recover the repository ID. */ }
+    }
+    function rememberRepositoryId(id?: string) {
+        setHealthRepository({ key: repositoryKey, id });
+        try {
+            const key = `restic-repository-id:${profile.id}`;
+            if (id) localStorage.setItem(key, JSON.stringify([profile.repository, id]));
+            else localStorage.removeItem(key);
+        } catch { /* The current session can still read saved stats. */ }
+    }
+    const [savedHealth, setSavedHealth] = useState<{ id: string; value: RepositoryHealth }>();
+    const health = repositoryId && savedHealth?.id === repositoryId ? savedHealth.value : undefined;
     const [password, setPassword] = useState("");
     const [tab, setTab] = useState(profile.repository ? "Overview" : "Repository");
-    const settingsMenu = useRef<HTMLDetailsElement>(null);
     const mobileMenu = useRef<HTMLDialogElement>(null);
     const pageHeading = useRef<HTMLHeadingElement>(null);
     const repositorySettings = useRef<HTMLElement>(null);
@@ -140,6 +185,14 @@ function App() {
     const pendingFile = pendingPasswordFile(localStorage.getItem(pendingPasswordKey), profile.repository);
     const availablePassword = pendingFile || profile.passwordFile;
     const credentials = { password: "", passwordFile: profile.passwordFile, noPassword: profile.noPassword ?? false, managedPassword: profile.managedPassword ?? false };
+    function connectionCredentials(typed: string) {
+        return {
+            password: typed,
+            passwordFile: typed ? "" : availablePassword,
+            noPassword: !typed && !availablePassword,
+            managedPassword: !typed && (!!pendingFile || (profile.managedPassword ?? false)),
+        };
+    }
     const [selected, setSelected] = useState("");
     const [snapshotView, setSnapshotView] = useState<SnapshotView>("history");
     const [mounted, setMounted] = useState<MountedSnapshot | null>(null);
@@ -153,6 +206,18 @@ function App() {
     }
     const [query, setQuery] = useState("");
     const [busy, setBusy] = useState("");
+    const [backupStep, setBackupStep] = useState<{ name: BackupStep; started: number }>();
+    const [stepSeconds, setStepSeconds] = useState(0);
+    useEffect(() => {
+        if (!backupStep) return;
+        const { started } = backupStep;
+        function tick() {
+            setStepSeconds(Math.floor((performance.now() - started) / 1000));
+        }
+        const timer = window.setInterval(tick, 1000);
+        return () => window.clearInterval(timer);
+    }, [backupStep]);
+    const [verifyingSnapshot, setVerifyingSnapshot] = useState<string>();
     const [cancelling, setCancelling] = useState(false);
     const [cancelError, setCancelError] = useState("");
     const [feedbackTarget, setFeedbackTarget] = useState<{ tab: string; action: string }>();
@@ -161,11 +226,10 @@ function App() {
     const [output, setOutput] = useState("");
     const [activity, setActivity] = useState<{ operation: string; time: string; result: string; tone: "success" | "warning" | "error" }[]>([]);
     const [dryRun, setDryRun] = useState(true);
-    const [readData, setReadData] = useState(false);
     const [policy, setPolicy] = useState({ keepLast: 3, keepDaily: 7, keepWeekly: 4, keepMonthly: 6 });
     const [preview, setPreview] = useState("");
     const [confirmation, setConfirmation] = useState("");
-    const [stats, setStats] = useState<{ total_size?: number; total_file_count?: number } | null>(null);
+    const stats = health?.stats;
     const desktop = isTauri();
     const [resticVersion, setResticVersion] = useState("—");
     const [tauriVersion, setTauriVersion] = useState("—");
@@ -257,7 +321,7 @@ function App() {
     /** Update profile state and persist the supplied profiles in local storage. Storage errors propagate to the caller. */
     function save(next: Profile[]) { localStorage.setItem("restic-profiles", JSON.stringify(next)); setProfiles(next); }
     /** Clear the session password, loaded repository data, connection status, retention preview, output, and notice when switching profiles. Activity history remains session-wide. */
-    function reset() { setFeedbackTarget(undefined); setSelectedRepositoryType(undefined); setPassword(""); setQuery(""); setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); setPreview(""); setConfirmation(""); setStats(null); setOutput(""); setNotice(""); }
+    function reset() { setHealthRepository(undefined); setFeedbackTarget(undefined); setSelectedRepositoryType(undefined); setPassword(""); setQuery(""); setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); setPreview(""); setConfirmation(""); setOutput(""); setNotice(""); }
     async function browseRepository() {
         setListing(true);
         try {
@@ -279,9 +343,9 @@ function App() {
     }
 
     /** Persist one field and invalidate loaded data when the location changes. */
-    function update<K extends keyof Profile>(key: K, value: Profile[K]) { save(profiles.map(p => p.id === active ? { ...p, [key]: value } : p)); if (key === "repository" || key === "passwordFile") { setFeedbackTarget(undefined); setConnected(false); setSnapshots([]); setSelected(""); setSnapshotView("history"); setStats(null); setPreview(""); } }
-    function invokeRestic(operation: string, extra: Record<string, unknown> = {}, onMatches?: Channel<Entry[]>) {
-        return invoke<Result>(onMatches ? "search_restic" : "run_restic", { onMatches, request: { repository: profile.repository, ...credentials, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
+    function update<K extends keyof Profile>(key: K, value: Profile[K]) { save(profiles.map(p => p.id === active ? { ...p, [key]: value } : p)); if (key === "repository" || key === "passwordFile") { setFeedbackTarget(undefined); setConnected(false); setSnapshots([]); setSelected(""); setSnapshotView("history"); setPreview(""); } }
+    function invokeRestic(operation: string, extra: Record<string, unknown> = {}, onMatches?: Channel<Entry[]>, onStep?: Channel<BackupStep>) {
+        return invoke<Result>(onMatches ? "search_restic" : onStep ? "run_backup" : "run_restic", { onMatches, onStep, request: { repository: profile.repository, ...credentials, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
     }
     /** Run and record one operation, reloading snapshots after a backup or prune. */
     async function run(operation: string, extra: Record<string, unknown> = {}, throwErrors = false) {
@@ -289,14 +353,26 @@ function App() {
         const dryRun = extra.dryRun === true;
         const backupPreview = operation === "backup" && dryRun;
         const retentionPreview = operation === "forget" && dryRun;
+        const snapshotCheck = operation === "check_snapshot" || operation === "verify_snapshot_data";
+        const integrityCheck = operation === "check" || snapshotCheck;
         setFeedbackTarget({ tab, action: operation });
-        const label = backupPreview ? "backup preview" : retentionPreview ? "retention preview" : operation;
+        const label = backupPreview ? "backup preview" : retentionPreview ? "retention preview"
+            : snapshotCheck ? "snapshot verification" : operation === "unlock" ? "lock cleanup" : operation;
         let reloadSnapshots = false;
+        const showBackupSteps = operation === "backup" && !dryRun;
+        function beginStep(name: BackupStep) {
+            setStepSeconds(0);
+            setBackupStep({ name, started: performance.now() });
+        }
+        if (showBackupSteps) beginStep("prepare");
         setCancelling(false); setCancelError("");
         setBusy(label); setNotice(""); setNoticeTone("error"); setOutput("");
+        if (integrityCheck && typeof extra.snapshot === "string") setVerifyingSnapshot(extra.snapshot);
         try {
             if (!desktop) throw new Error("Open the desktop app with npm run tauri dev to run restic. Browser mode only previews the interface.");
-            const result = await invokeRestic(operation, extra);
+            const onStep = showBackupSteps ? new Channel<BackupStep>(beginStep) : undefined;
+            const result = await invokeRestic(operation, extra, undefined, onStep);
+            if (result.repositoryId) rememberRepositoryId(result.repositoryId);
             setOutput([result.stdout, result.stderr].filter(Boolean).join("\n"));
             const incomplete = operation === "backup" && result.code === 3 && !result.interruptedMaintenance;
             reloadSnapshots = (operation === "backup" && !dryRun && (result.code === 0 || incomplete || !!result.interruptedMaintenance))
@@ -315,10 +391,10 @@ function App() {
                 setNoticeTone("warning");
                 setNotice(operation === "snapshots"
                     ? connected ? "Repository refresh cancelled." : "Repository connection cancelled."
-                    : dryRun ? `${label} cancelled.`
+                    : dryRun || integrityCheck || operation === "unlock" ? `${label} cancelled.`
                         : `${label} cancelled. Changes already made are not undone. Refresh repository data before continuing.`);
-                if (dryRun) return null;
-                setConnected(false); setSnapshots([]); setSelected(""); setSnapshotView("history"); setStats(null); setPreview("");
+                if (dryRun || integrityCheck || operation === "unlock") return null;
+                setConnected(false); setSnapshots([]); setSelected(""); setSnapshotView("history"); setPreview("");
                 return null;
             }
             if (incomplete) {
@@ -335,6 +411,7 @@ function App() {
             setNoticeTone("success");
             if (operation !== "snapshots") setNotice(backupPreview ? "Backup preview completed. No snapshot was created."
                 : retentionPreview ? "Retention preview ready. Open Logs to review it."
+                    : operation === "unlock" ? "Stale lock cleanup completed."
                     : operation === "backup" ? (profile.maintenance ? "Backup and automatic maintenance completed." : "Backup completed.")
                         : `${operation} completed successfully.`);
             return result;
@@ -347,11 +424,13 @@ function App() {
         }
         finally {
             if (reloadSnapshots) {
+                if (showBackupSteps) beginStep("reload");
                 setBusy("snapshot reload"); setCancelling(false);
-                setStats(null); setPreview("");
+                setPreview("");
                 try {
                     const result = await invokeRestic("snapshots");
                     if (result.code !== 0) throw new Error(result.stderr || `Snapshot reload exited with code ${result.code}.`);
+                    if (result.repositoryId) rememberRepositoryId(result.repositoryId);
                     loadSnapshotList(result.stdout);
                 } catch (error) {
                     setConnected(false);
@@ -361,6 +440,8 @@ function App() {
                 }
             }
             setBusy(""); setCancelling(false);
+            if (integrityCheck) setVerifyingSnapshot(undefined);
+            if (showBackupSteps) setBackupStep(undefined);
         }
     }
     /** Request cancellation of the current app-owned restic operation. */
@@ -378,7 +459,6 @@ function App() {
         idle: false,
         probe: () => invokeRestic("probe"),
     });
-    const repositoryKey = JSON.stringify([profile.id, profile.repository]);
     scheduleRefresh.current = {
         repositoryKey,
         idle: connected && !busy && !listing && !mountBusy,
@@ -405,8 +485,8 @@ function App() {
                     if (result.code !== 0 || !isCurrent()) return;
                     const data = JSON.parse(result.stdout) as Snapshot[] | null;
                     if (data !== null && !Array.isArray(data)) return;
+                    if (result.repositoryId) rememberRepositoryId(result.repositoryId);
                     setSnapshotList(data, true);
-                    setStats(null);
                     refreshedScheduledRuns.current.set(repositoryKey, completion);
                 } finally {
                     setBusy("");
@@ -418,6 +498,20 @@ function App() {
         const timer = window.setInterval(() => void poll(), 5000);
         return () => { disposed = true; window.clearInterval(timer); };
     }, [desktop, connected, profile.id, repositoryKey]);
+
+    useEffect(() => {
+        if (!desktop || !repositoryId) return;
+        let disposed = false;
+        async function refreshHealth(id: string) {
+            try {
+                const value = await invoke<RepositoryHealth>("repository_health", { repositoryId: id });
+                if (!disposed) setSavedHealth({ id, value });
+            } catch { /* Keep the last result visible if local health storage is temporarily unavailable. */ }
+        }
+        void refreshHealth(repositoryId);
+        const timer = window.setInterval(() => void refreshHealth(repositoryId), 5000);
+        return () => { disposed = true; window.clearInterval(timer); };
+    }, [desktop, repositoryId, busy]);
 
     function loadSnapshotList(stdout: string) {
         setSnapshotList(JSON.parse(stdout) as Snapshot[] | null);
@@ -435,7 +529,7 @@ function App() {
         setBusy("repository connection"); setCancelling(false); setCancelError(""); setNotice(""); setNoticeTone("error");
         const typed = action === "reconnect" ? "" : password;
         const noPassword = !typed && !availablePassword;
-        let auth = { password: typed, passwordFile: typed ? "" : availablePassword, noPassword, managedPassword: !typed && (!!pendingFile || (profile.managedPassword ?? false)) };
+        let auth = connectionCredentials(typed);
         let initialized = false;
         try {
             if (!desktop) throw new Error("Open the desktop app to test the repository connection.");
@@ -465,7 +559,8 @@ function App() {
             const probe = await invokeRestic("probe", auth);
             setOutput([probe.stdout, probe.stderr].filter(Boolean).join("\n"));
             if (isMissingRepository(probe.code, `${probe.stdout}\n${probe.stderr}`) && action !== "create") {
-                setConnected(false); setSnapshots([]); setStats(null); setPreview("");
+                rememberRepositoryId();
+                setConnected(false); setSnapshots([]); setPreview("");
                 if (!keepMountedBrowser) { setSelected(""); setSnapshotView("history"); setTab("Repository"); }
                 setNoticeTone("warning");
                 setNotice(`No repository found at ${profile.repository}.`);
@@ -490,6 +585,7 @@ function App() {
             if (pendingPasswordFile(localStorage.getItem(pendingPasswordKey), profile.repository)) {
                 localStorage.removeItem(pendingPasswordKey);
             }
+            if (probe.repositoryId || action === "create") rememberRepositoryId(probe.repositoryId);
             setSnapshotList(data, keepMountedBrowser);
             stagedPassword.current = null;
             setPassword("");
@@ -515,7 +611,6 @@ function App() {
             setSelected("");
             setSnapshotView("history");
         }
-        setStats(null);
         setPreview("");
         setConfirmation("");
         setNotice(`Snapshot ${label} deleted.`);
@@ -621,8 +716,9 @@ function App() {
         ? cancelling ? (connected ? "Cancelling repository refresh…" : "Cancelling repository connection…")
             : connected ? "Refreshing repository…" : "Connecting to repository…"
         : cancelling ? `Cancelling ${busy}… Waiting for restic to stop.`
-            : busy === "snapshot reload" ? "Reloading snapshots…"
-                : `Running ${busy}… Keep the app open until it finishes.`;
+            : backupStep ? backupSteps[backupStep.name]
+                : busy === "snapshot reload" ? "Reloading snapshots…"
+                    : `Running ${busy}… Keep the app open until it finishes.`;
     const statusClass = `status${busy || notice ? " visible" : ""} status-${busy ? "progress" : noticeTone}`;
     const statusMessage = busy ? progressText : notice;
     function actionFeedback(...actions: string[]) {
@@ -630,6 +726,7 @@ function App() {
         const canCancel = !!busy && busy !== "profile removal";
         return <div className={`${statusClass} action-feedback`}>
             <span role="status">{statusMessage}</span>
+            {busy && backupStep && !cancelling && <small> · {Math.floor(stepSeconds / 60)}m {String(stepSeconds % 60).padStart(2, "0")}s on this step</small>}
             {canCancel && <a className="action-cancel" href="#" aria-disabled={cancelling || undefined} onClick={event => {
                 event.preventDefault();
                 if (!cancelling) void cancelOperation();
@@ -637,28 +734,16 @@ function App() {
             {canCancel && cancelError && <div role="alert" className="result-error">{cancelError}</div>}
         </div>;
     }
-    useEffect(() => {
-        function dismissSettings(event: Event) {
-            const menu = settingsMenu.current;
-            if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
-        }
-        document.addEventListener("pointerdown", dismissSettings);
-        document.addEventListener("focusin", dismissSettings);
-        return () => {
-            document.removeEventListener("pointerdown", dismissSettings);
-            document.removeEventListener("focusin", dismissSettings);
-        };
-    }, []);
-    function closeSettings() {
-        const menu = settingsMenu.current;
-        if (!menu) return;
-        menu.open = false;
-        menu.querySelector("summary")?.focus();
-    }
+    const [resticMajor, resticMinor] = resticVersion.split(".").map(Number);
+    const canVerifySnapshot = resticMajor > 0 || (resticMajor === 0 && resticMinor >= 19);
+    const repositoryChecks = {
+        scope: "repository" as const, disabled: searching,
+        onCheck: (readData: boolean) => void run("check", { readData }),
+    };
     const sidebarContents = <>
         <div className="brand"><img className="brand-mark" src="/rbackup.svg" alt="" width="40" height="40" /><div>rbackup<span>Backup Manager for Restic</span></div></div>
         <div className="nav-label">WORKSPACE</div>
-        <nav aria-label="Main navigation">{["Overview", "Repository", "Backup", "Snapshots", "Maintenance", "Logs"].map((name, i) => <button key={name} className={tab === name ? "nav-item active" : "nav-item"} disabled={browseNavigationLocked} onClick={() => navigate(name)} aria-current={tab === name ? "page" : undefined}><span aria-hidden="true">{["◫", "▣", "↑", "◷", "⚙", "≡"][i]}</span>{name}</button>)}</nav>
+        <nav aria-label="Main navigation">{["Overview", "Repository", "Backup", "Maintenance", "Snapshots", "Logs"].map((name, i) => <button key={name} className={tab === name ? "nav-item active" : "nav-item"} disabled={browseNavigationLocked} onClick={() => navigate(name)} aria-current={tab === name ? "page" : undefined}><span aria-hidden="true">{["◫", "▣", "↑", "⚙", "◷", "≡"][i]}</span>{name}</button>)}</nav>
         {searching && (tab !== "Snapshots" || snapshotView !== "find") && <button type="button" className="text-button background-search"
             onClick={() => { setTab("Snapshots"); setSnapshotView("find"); focusPage(); }}>Search running · View results</button>}
         <div className="sidebar-bottom">
@@ -677,54 +762,34 @@ function App() {
         </dialog>
         <main>
             <header>
-                <div className="header-navigation">
+                <div className="header-controls">
                     <button className="menu-toggle" aria-label="Open navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded={menuOpen}
                         onClick={() => { mobileMenu.current?.showModal(); setMenuOpen(true); }}>
                         <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                             <path d="M4 6h16M4 12h16M4 18h16" />
                         </svg>
                     </button>
-                    <div className={tab === "Snapshots" ? "breadcrumb snapshot-breadcrumb" : "breadcrumb"} role="navigation" aria-label="Breadcrumb">
-                        Workspace <span aria-hidden="true">/</span>{" "}
-                        {tab === "Snapshots" && snapshotView !== "history" ? <>
-                            <button type="button" disabled={!!busy || mountBusy} onClick={() => switchSnapshotView("history", true)}>Snapshots</button>{" "}
-                            <span aria-hidden="true">/</span>{" "}<strong aria-current="page">{snapshotView === "find" ? "Find" : "Browse"}</strong></>
-                            : <strong aria-current="page">{tab}</strong>}
-                    </div>
-                </div>
-                <div className="header-controls">
                     <div className="header-repository">
-                        <label htmlFor="active-repository">Repository</label>
-                        <select id="active-repository" disabled={!!busy || listing || searching || mountBusy} value={active}
+                        <select id="active-repository" aria-label="Active repository" disabled={!!busy || listing || searching || mountBusy} value={active}
                             onChange={event => { reset(); setActive(event.target.value); }}>
                             {profiles.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                         </select>
                         <button className="primary" type="button" disabled={!!busy || listing || searching || mountBusy} onClick={addProfile}>+ New repository</button>
-                        <span role="status" className={`profile-connection result-${busy === "repository connection" ? "progress" : connected ? "success" : "warning"}`}>
-                            {busy === "repository connection" ? "Connecting…" : connected ? "Connected" : "Not connected"}
-                        </span>
                     </div>
-                    <details className="header-settings" ref={settingsMenu}
-                        onKeyDown={event => {
-                            if (event.key === "Escape" && event.currentTarget.open) {
-                                event.preventDefault();
-                                closeSettings();
-                            }
-                        }}>
-                        <summary aria-label="Settings" title="Settings">
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <path d="M10 3h4l.6 2.5 2 .9 2.3-1.1 2 3.4-1.8 1.8v2.2l1.8 1.8-2 3.4-2.3-1.1-2 .9L14 21h-4l-.6-2.5-2-.9-2.3 1.1-2-3.4 1.8-1.8v-2.2L3.1 9.5l2-3.4 2.3 1.1 2-.9L10 3Z" />
-                                <circle cx="12" cy="12" r="3" />
-                            </svg>
-                        </summary>
-                        <div className="settings-dropdown">
-                            <div className="settings-group-label">Theme</div>
-                            {(["system", "light", "dark"] as const).map(option => <button key={option} type="button" aria-pressed={theme === option}
-                                onClick={() => { setTheme(option); closeSettings(); }}>
-                                {option}<span aria-hidden="true">{theme === option ? "✓" : ""}</span>
-                            </button>)}
-                        </div>
-                    </details>
+                    <span role="status" className={`profile-connection result-${busy === "repository connection" ? "progress" : connected ? "success" : "warning"}`}>
+                        {busy === "repository connection" ? "Connecting…" : connected ? "Repository Connected" : "Not connected"}
+                    </span>
+                    <button className="theme-switch" type="button" role="switch" aria-label="Dark theme" aria-checked={darkTheme}
+                        title={darkTheme ? "Switch to light theme" : "Switch to dark theme"}
+                        onClick={() => setTheme(darkTheme ? "light" : "dark")}>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
+                            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            {darkTheme ? <>
+                                <circle cx="12" cy="12" r="4" />
+                                <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5" />
+                            </> : <path d="M20.5 15a8.5 8.5 0 0 1-11-11A8.5 8.5 0 1 0 20.5 15Z" />}
+                        </svg>
+                    </button>
                 </div>
             </header>
             <div className={`main-content${tab === "Snapshots" ? (snapshotView === "browser" ? " snapshot-browser-view" : " snapshot-history-view") : ""}`} ref={mainContent} role="region" aria-label="Workspace content" tabIndex={0}>
@@ -760,8 +825,38 @@ function App() {
             </RepositoryDialog>
             <fieldset hidden={tab === "Snapshots"} disabled={!!busy || listing || mountBusy || (searching && tab === "Repository")} className="workspace">
                 {tab === "Overview" && <>
-                    <div className="metrics"><button type="button" className="snapshot-metric" onClick={() => navigate("Snapshots")}><span>AVAILABLE SNAPSHOTS</span><strong>{connected ? snapshots.length : "—"}</strong><small>{connected ? "In this repository" : "Connect to load snapshots"}</small></button><article><span>LATEST BACKUP</span><strong className="date-value">{snapshots.length ? new Date([...snapshots].sort((a, b) => b.time.localeCompare(a.time))[0].time).toLocaleDateString() : "—"}</strong><small>{snapshots.length ? "Most recent snapshot" : "No snapshot loaded"}</small></article><article><span>RESTORE SIZE</span><strong>{stats ? size(stats.total_size) : "—"}</strong><small>{stats ? `${stats.total_file_count ?? 0} files (all snapshots)` : "Load statistics below"}</small></article></div>
-                    <div className="columns"><section className="card"><div className="card-heading"><h2>Your backup workflow</h2><span className="badge">RESTIC POWERED</span></div>{[["01", "Connect a repository", "Set your storage location and unlock credentials.", "Repository"], ["02", "Create a snapshot", "Back up files with tags and exclusion patterns.", "Backup"], ["03", "Test your recovery", "Browse snapshots and restore into a new folder.", "Snapshots"]].map(([n, title, description, destination]) => <button className="workflow" key={n} onClick={() => navigate(destination)}><span className="step">{n}</span><div><strong>{title}</strong><p>{description}</p></div><span>→</span></button>)}</section><section className="card"><h2>Repository health</h2><p>Check the repository structure regularly, and run a full data check when you need deeper verification.</p><button disabled={searching} onClick={() => void run("check")}>Run integrity check</button><button disabled={searching} onClick={async () => { const r = await run("stats"); if (r) { try { setStats(JSON.parse(r.stdout)); } catch { setNoticeTone("error"); setNotice("Could not parse repository statistics."); } } }}>Load statistics</button>{actionFeedback("check", "stats")}<div className="tip">Keep your repository password somewhere safe. A backup is useful only if you can restore it.</div></section></div>
+                    <div className="metrics"><button type="button" className="snapshot-metric overview-card" data-tone="blue" onClick={() => navigate("Snapshots")}><span>AVAILABLE SNAPSHOTS</span><strong>{connected ? snapshots.length : "—"}</strong><small>{connected ? "In this repository" : "Connect to load snapshots"}</small></button><article className="overview-card" data-tone="green"><span>LATEST BACKUP</span><strong className="date-value">{snapshots.length ? new Date([...snapshots].sort((a, b) => b.time.localeCompare(a.time))[0].time).toLocaleDateString() : "—"}</strong><small>{snapshots.length ? "Most recent snapshot" : "No snapshot loaded"}</small></article>
+                        <article className="overview-card" data-tone="gold">
+                            <span>RESTORE SIZE</span>
+                            <strong>{stats ? size(stats.total_size) : "—"}</strong>
+                            <small>{stats ? `${stats.total_file_count.toLocaleString()} files (all snapshots)` : "Load statistics below"}</small>
+                            {stats && <small>Last measured <time dateTime={new Date(stats.time * 1000).toISOString()}>{new Date(stats.time * 1000).toLocaleString()}</time></small>}
+                        </article>
+                    </div>
+                    <div className="columns">
+                        <section className="card">
+                            <div className="card-heading"><h2>Your backup workflow</h2></div>
+                            {[
+                                ["Repository", "Connect a repository", "Set your storage location and unlock credentials.", "M4 5h16v14H4z M4 10h16 M8 15h2"],
+                                ["Backup", "Create a snapshot", "Back up files with tags and exclusion patterns.", "M12 16V4m-5 5 5-5 5 5 M5 16v4h14v-4"],
+                                ["Snapshots", "Test your recovery", "Browse snapshots and restore into a new folder.", "M4 12a8 8 0 1 1 2 5m-2-9v4h4m4-5v5l3 2"],
+                            ].map(([destination, title, description, icon]) => (
+                                <button type="button" className="workflow" key={destination} onClick={() => navigate(destination)}>
+                                    <span className="workflow-icon" data-destination={destination}>
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d={icon} /></svg>
+                                    </span>
+                                    <span><strong>{title}</strong><span className="workflow-description">{description}</span></span>
+                                    <svg className="workflow-arrow" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path d="M4 12h15m-6-6 6 6-6 6" />
+                                    </svg>
+                                </button>
+                            ))}
+                        </section>
+                        <section className="card"><h2>Repository health</h2>
+                            <HealthStatus check={health?.repository ?? health?.attempt} />
+                            {health?.repository && health.attempt?.status === "checkIncomplete" && <p className="result-warning">Latest check incomplete · {new Date(health.attempt.time * 1000).toLocaleString()}</p>}
+                            <button disabled={searching} onClick={() => void run("stats")}>{stats ? "Refresh statistics" : "Load statistics"}</button>
+                            {actionFeedback("check", "stats")}<div className="tip">Keep your repository password somewhere safe. A backup is useful only if you can restore it.</div></section></div>
                 </>}
                 {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2><p>Repository settings save automatically on this device.</p>{repositoryType === "sftp" && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} value={profile.name} onChange={e => update("name", e.target.value)} /></label>
                 <label className="repository-type">Repository type
@@ -782,17 +877,20 @@ function App() {
                 <p>{availablePassword ? "Your saved password is used when this field is blank." : "Leave blank for a repository without a password."}</p>
                 <p>Use an absolute local path or a Restic backend URL. Remote storage credentials are inherited from the app’s environment.</p>
                 <div className="actions"><button className="primary" disabled={!locationMatchesType || !profile.repository.trim()} onClick={() => void refresh()}>Connect repository</button>
-                    {profiles.length > 1 && <button className="danger" onClick={() => removeDialog.current?.showModal()}>Remove repository</button>}</div>{actionFeedback("repository")}</section>}
+                    {desktop && <button type="button" disabled={!locationMatchesType || !profile.repository.trim()}
+                        title="Remove locks left by interrupted restic processes" onClick={() => void run("unlock", connectionCredentials(password))}>Remove stale locks</button>}
+                    {profiles.length > 1 && <button className="danger" onClick={() => removeDialog.current?.showModal()}>Remove repository</button>}</div>{actionFeedback("repository", "unlock")}</section>}
                 {tab === "Backup" && <section className="card form-card"><h2>Create a backup</h2><label>Source paths · one absolute path per line<textarea rows={5} placeholder={"/home/you/Documents\n/home/you/Pictures"} value={profile.sources} onChange={e => update("sources", e.target.value)} /></label><div className="form-grid"><label>Exclude patterns · one per line<textarea rows={4} placeholder={"*.tmp\n**/node_modules"} value={profile.excludes} onChange={e => update("excludes", e.target.value)} /></label><label>Tags · one per line<textarea rows={4} placeholder={"documents\nmanual"} value={profile.tags} onChange={e => update("tags", e.target.value)} /></label></div><label className="checkbox"><input type="checkbox" role="switch" checked={dryRun} onChange={e => setDryRun(e.target.checked)} /> Dry run · preview without creating a snapshot</label><div className="actions"><button className="primary" disabled={searching} onClick={() => void run("backup", { dryRun })}>{dryRun ? "Preview backup" : "Back up now"} ↑</button></div>{actionFeedback("backup")}<p>Sources must exist on this computer. Snapshots reload automatically after a backup.</p></section>}
                 {tab === "Maintenance" && <><section className="card form-card"><h2>Automatic maintenance</h2>
                     <label className="checkbox"><input type="checkbox" role="switch" checked={!!profile.maintenance} onChange={e => update("maintenance", e.target.checked ? { ...policy, readData: false } : undefined)} />After each successful backup: check integrity, apply retention, then prune</label>
                     <p>Applies to manual and scheduled backups. Dry runs and unsuccessful backups skip maintenance. A failed step stops the remaining steps. Settings save automatically for this repository.</p>
                     {profile.maintenance && <>
                         <label className="checkbox"><input type="checkbox" role="switch" checked={profile.maintenance.readData} onChange={e => update("maintenance", { ...profile.maintenance!, readData: e.target.checked })} />Read all backup data during the integrity check</label>
+                        <p>Manual backups verify the new snapshot. Scheduled backups verify the full repository.</p>
                         <div className="retention-grid">{(["keepLast", "keepDaily", "keepWeekly", "keepMonthly"] as const).map((key, i) => <label key={key}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={profile.maintenance![key]} onChange={e => update("maintenance", { ...profile.maintenance!, [key]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) })} /></label>)}</div>
                         <p className="result-warning">Automatic retention deletes snapshots outside this policy; pruning reclaims their unused storage. Keep at least one retention count above zero.</p>
                     </>}
-                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><label className="checkbox"><input type="checkbox" role="switch" checked={readData} onChange={e => setReadData(e.target.checked)} /> Read and verify all stored data</label><button disabled={searching} onClick={() => void run("check", { readData })}>Run integrity check</button>{actionFeedback("check")}</section><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button disabled={searching} onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={searching || preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setSnapshotView("history"); setStats(null); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" disabled={searching} onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
+                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><CheckMenu {...repositoryChecks} />{actionFeedback("check")}</section><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button disabled={searching} onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={searching || preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" disabled={searching} onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
             </fieldset>
             {tab === "Logs" && <>
                 <section className="card output-card"><h2>Operation output</h2>
@@ -826,14 +924,15 @@ function App() {
                                 <input aria-label="Filter snapshots" placeholder="Filter by host, path, tag or ID…" value={query} onChange={e => setQuery(e.target.value)} />
                             </div>
                         </div>
-                        {actionFeedback("delete snapshot", "restore")}
+                        {actionFeedback("delete snapshot", "restore", "check_snapshot", "verify_snapshot_data")}
                         {noticeTone === "error" && actionFeedback("mount")}
                         {!filtered.length ? <div className="empty">{connected ? "No matching snapshots. Create a backup to get started." : "Connect to your repository to load its snapshots."}</div> :
                             <div className="table-scroll snapshot-history-list" role="region" aria-label="Snapshot history" tabIndex={0}>
                                 <table>
-                                    <thead><tr><th>Snapshot</th><th>Created</th><th>Host / sources</th><th>Tags</th><th>Actions</th></tr></thead>
+                                    <thead><tr><th>ID</th><th>Created</th><th>Host</th><th>Sources</th><th>Tags</th><th>Health</th><th>Actions</th></tr></thead>
                                     <tbody>{filtered.map(snapshot => {
                                         const label = snapshot.short_id || snapshot.id.slice(0, 8);
+                                        const sources = snapshot.paths.join(", ");
                                         const isMounted = mounted?.repository === profile.repository && mounted.snapshot === snapshot.id;
                                         return <tr key={snapshot.id} className={`snapshot-history-row${selected === snapshot.id ? " selected" : ""}`}
                                             onClick={event => {
@@ -841,11 +940,22 @@ function App() {
                                                     setSelected(snapshot.id);
                                                 }
                                             }}>
-                                            <td><button type="button" className="snapshot-select" aria-label={`Select snapshot ${label}`}
-                                                aria-pressed={selected === snapshot.id} onClick={() => setSelected(snapshot.id)}><code>{label}</code></button></td>
+                                            <td><button type="button" className="snapshot-id-link" aria-label={`Browse snapshot ${label}`}
+                                                disabled={searching} onClick={() => openBrowser(snapshot.id)}><code>{label}</code></button></td>
                                             <td>{new Date(snapshot.time).toLocaleString()}</td>
-                                            <td>{snapshot.hostname}<small>{snapshot.paths.join(", ")}</small></td>
+                                            <td>{snapshot.hostname}</td>
+                                            <td><span className="snapshot-sources" title={sources || undefined}>{sources || "—"}</span></td>
                                             <td>{snapshot.tags?.join(", ") || "—"}</td>
+                                            <td>
+                                                <HealthStatus check={health?.snapshotChecks?.[snapshot.id]}
+                                                    verifying={verifyingSnapshot === snapshot.id} options={{
+                                                    scope: "snapshot",
+                                                    snapshotLabel: label,
+                                                    disabled: searching || !connected,
+                                                    structureDisabledReason: canVerifySnapshot ? undefined : "Requires restic 0.19 or later",
+                                                    onCheck: readData => void run(canVerifySnapshot ? "check_snapshot" : "verify_snapshot_data", { snapshot: snapshot.id, readData }),
+                                                }} />
+                                            </td>
                                             <td><div className="snapshot-actions">
                                                 <button type="button" title="Browse / restore" aria-label={`Browse or restore snapshot ${label}`} disabled={searching} onClick={() => openBrowser(snapshot.id)}>
                                                     <FolderIcon />

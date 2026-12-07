@@ -106,7 +106,7 @@ fn validate_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -119,7 +119,7 @@ fn home() -> Result<PathBuf, String> {
         .filter(|p| p.is_absolute())
         .ok_or("Cannot locate the user's home directory.".into())
 }
-fn root() -> Result<PathBuf, String> {
+pub(crate) fn root() -> Result<PathBuf, String> {
     #[cfg(unix)]
     return Ok(home()?.join(".local/share/tauri-backup-manager"));
     #[cfg(windows)]
@@ -164,7 +164,7 @@ pub(crate) fn read_state(id: &str) -> Result<Option<RunState>, String> {
 }
 
 /// Create private app-owned directories, refusing symlinks for the leaf directory.
-fn private_directory(path: &Path) -> Result<(), String> {
+pub(crate) fn private_directory(path: &Path) -> Result<(), String> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -217,7 +217,7 @@ fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
     }
     result
 }
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     atomic_write(
         path,
         &serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?,
@@ -777,23 +777,29 @@ fn run_job(id: &str) -> Result<i32, String> {
         state.message = "Backup in progress.".into();
         write_json(&state_file, &state)?;
         println!("Scheduled backup started: {}", current.profile.name);
-        let result = restic::execute_with(&request(&current.profile)?, |request, args| {
-            current_operation = request.operation.clone();
-            if matches!(current_operation.as_str(), "check" | "forget" | "prune") {
-                state.message = format!(
-                    "Backup completed; automatic {} in progress.",
-                    current_operation
-                );
-                write_json(&state_file, &state)?;
-                println!("{}", state.message);
-            }
-            restic::run_command(
-                request,
-                args,
-                &restic::SIGNAL_CANCELLED,
-                &current.restic_path,
-            )
-        })?;
+        let result = restic::execute_job(
+            &request(&current.profile)?,
+            &restic::SIGNAL_CANCELLED,
+            |request, args| {
+                if request.operation != "stats" {
+                    current_operation = request.operation.clone();
+                }
+                if matches!(request.operation.as_str(), "check" | "forget" | "prune") {
+                    state.message = format!(
+                        "Backup completed; automatic {} in progress.",
+                        current_operation
+                    );
+                    write_json(&state_file, &state)?;
+                    println!("{}", state.message);
+                }
+                restic::run_command(
+                    request,
+                    args,
+                    &restic::SIGNAL_CANCELLED,
+                    &current.restic_path,
+                )
+            },
+        )?;
         #[cfg(unix)]
         {
             eprint!("{}", result.stderr);

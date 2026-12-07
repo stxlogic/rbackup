@@ -2,6 +2,8 @@ use tauri::Manager;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod coordination;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod health;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mount;
 mod password_file;
@@ -98,6 +100,46 @@ async fn run_restic(request: restic::Request) -> Result<restic::Output, String> 
 }
 
 #[tauri::command]
+async fn run_backup(
+    mut request: restic::Request,
+    on_step: tauri::ipc::Channel<String>,
+) -> Result<restic::Output, String> {
+    if request.operation != "backup" {
+        return Err("Expected a backup request.".into());
+    }
+    request.verify_new_snapshot = true;
+    tauri::async_runtime::spawn_blocking(move || {
+        restic::execute_with_updates(
+            request,
+            None,
+            Some(Box::new(move |step| {
+                let name = if step.operation == "check_snapshot" {
+                    "verify_snapshot_data"
+                } else if step.operation == "check" && step.read_data {
+                    "check_data"
+                } else {
+                    &step.operation
+                };
+                let _ = on_step.send(name.to_owned());
+            })),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn repository_health(repository_id: String) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    return serde_json::to_value(health::read(&repository_id)?).map_err(|error| error.to_string());
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = repository_id;
+        Ok(serde_json::Value::Null)
+    }
+}
+
+#[tauri::command]
 async fn search_restic(
     request: restic::Request,
     on_matches: tauri::ipc::Channel<Vec<serde_json::Value>>,
@@ -106,11 +148,12 @@ async fn search_restic(
         return Err("Expected a snapshot search request.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        restic::execute_with_previews(
+        restic::execute_with_updates(
             request,
             Some(Box::new(move |matches| {
                 let _ = on_matches.send(matches);
             })),
+            None,
         )
     })
     .await
@@ -251,6 +294,8 @@ pub fn run() {
             snapshot_mount,
             snapshot_mount_entries,
             run_restic,
+            run_backup,
+            repository_health,
             search_restic,
             create_password_file,
             remove_password_files,

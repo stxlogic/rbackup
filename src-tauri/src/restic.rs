@@ -47,6 +47,8 @@ pub struct Request {
     #[serde(default)]
     pub managed_password: bool,
     pub operation: String,
+    #[serde(skip)]
+    pub verify_new_snapshot: bool,
     #[serde(default)]
     pub maintenance: Option<Maintenance>,
     #[serde(default)]
@@ -100,6 +102,8 @@ pub struct Output {
     pub code: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interrupted_maintenance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
 }
 
 /// Validate a snapshot identifier as 8 through 64 ASCII hexadecimal characters. Return a user-facing error for invalid identifiers.
@@ -147,7 +151,7 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     if r.no_password {
         a.push("--insecure-no-password".into());
     }
-    if matches!(r.operation.as_str(), "probe" | "search_snapshot") {
+    if matches!(r.operation.as_str(), "probe" | "repository_config" | "search_snapshot") {
         a.push("--no-lock".into());
     }
     if r.managed_password && r.password_file.is_empty() {
@@ -167,6 +171,9 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     }
     let command = match r.operation.as_str() {
         "forget_snapshot" => "forget",
+        "check_snapshot" => "check",
+        "verify_snapshot_data" => "dump",
+        "repository_config" => "cat",
         "probe" => "snapshots",
         "search_snapshot" if find_pattern(r).is_some() => "find",
         "search_snapshot" => "ls",
@@ -281,9 +288,24 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
                 a.extend(["--include".into(), r.include.clone()]);
             }
         }
-        "check" => {
+        "repository_config" => a.push("config".into()),
+        "verify_snapshot_data" => {
+            snapshot(&r.snapshot)?;
+            if r.snapshot.len() != 64 {
+                return Err("Expected the new snapshot’s full ID.".into());
+            }
+            a.extend([r.snapshot.clone(), "/".into()]);
+        }
+        "check" | "check_snapshot" => {
             if r.read_data {
                 a.push("--read-data".into());
+            }
+            if r.operation == "check_snapshot" {
+                snapshot(&r.snapshot)?;
+                if r.snapshot.len() != 64 {
+                    return Err("Select the exact snapshot to verify.".into());
+                }
+                a.push(r.snapshot.clone());
             }
         }
         "forget_snapshot" => {
@@ -334,14 +356,34 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
 
 /// Acquire a process-wide nonblocking job lock, validate arguments, and run restic from PATH with stdin closed. Remove inherited RESTIC_PASSWORD_COMMAND, RESTIC_PASSWORD_FILE, and RESTIC_PASSWORD; set the password from a managed credential or typed input as appropriate. Run stale-only unlock before existing-repository operations except probes and read-only directory listings, aborting if cleanup fails. Capture operation output until exit. Validation, lock, and process launch failures return string errors; nonzero process exits remain Output values.
 pub fn execute(r: Request) -> Result<Output, String> {
-    execute_with_previews(r, None)
+    execute_with_updates(r, None, None)
 }
 
 type MatchBatch = Box<dyn FnMut(Vec<serde_json::Value>) + Send>;
 
-pub fn execute_with_previews(
+type StepUpdate = Box<dyn FnMut(&Request) + Send>;
+
+fn supports_snapshot_check(version: &str) -> bool {
+    let Some(version) = version
+        .strip_prefix("restic ")
+        .and_then(|line| line.split_whitespace().next())
+    else {
+        return false;
+    };
+    let mut parts = version.split('.');
+    let major = parts.next().and_then(|part| part.parse::<u32>().ok());
+    let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
+    match (major, minor) {
+        (Some(0), Some(minor)) => minor >= 19,
+        (Some(major), Some(_)) => major > 0,
+        _ => false,
+    }
+}
+
+pub fn execute_with_updates(
     r: Request,
     mut preview: Option<MatchBatch>,
+    mut on_step: Option<StepUpdate>,
 ) -> Result<Output, String> {
     // Reading the executable version does not access a repository.
     if r.operation == "version" {
@@ -364,7 +406,10 @@ pub fn execute_with_previews(
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let _process_lock =
             crate::coordination::acquire(&crate::scheduler::operation_lock()?, false, &cancelled)?;
-        execute_cancellable(&r, &cancelled, |request, args| {
+        execute_job(&r, &cancelled, |request, args| {
+            if request.operation != "version" && let Some(update) = &mut on_step {
+                update(request);
+            }
             run_command_with_preview(
                 request,
                 args,
@@ -561,11 +606,44 @@ fn filter_search_matches(
 
 /// Validate before modifying the repository, then remove only locks restic considers stale.
 /// Skip cleanup for initialization, version queries, probes and read-only directory listings; abort if cleanup fails.
-pub(crate) fn execute_with(
+#[cfg(test)]
+fn execute_with(
     r: &Request,
     run: impl FnMut(&Request, Vec<String>) -> Result<Output, String>,
 ) -> Result<Output, String> {
     execute_cancellable(r, &AtomicBool::new(false), run)
+}
+
+/// Refresh the cached totals after backup and maintenance while the job still owns the operation lock.
+pub(crate) fn execute_job(
+    r: &Request,
+    cancelled: &AtomicBool,
+    mut run: impl FnMut(&Request, Vec<String>) -> Result<Output, String>,
+) -> Result<Output, String> {
+    let mut result = execute_cancellable(r, cancelled, &mut run)?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if r.operation == "backup"
+        && !r.dry_run
+        && result.code != 130
+        && (matches!(result.code, 0 | 3)
+            || matches!(result.interrupted_maintenance.as_deref(), Some("forget" | "prune")))
+        && !cancelled.load(Ordering::SeqCst)
+    {
+        let mut stats = r.clone();
+        stats.operation = "stats".into();
+        let refresh = arguments(&stats).and_then(|args| run(&stats, args));
+        match refresh {
+            Ok(output) if output.code == 0 => result.repository_id = output.repository_id,
+            Ok(output) => result.stderr.push_str(&format!(
+                "\nCould not refresh repository statistics (exit {}).\n{}",
+                output.code, output.stderr
+            )),
+            Err(error) => result.stderr.push_str(&format!(
+                "\nCould not refresh repository statistics: {error}\n"
+            )),
+        }
+    }
+    Ok(result)
 }
 
 fn execute_cancellable(
@@ -636,28 +714,56 @@ fn execute_cancellable(
         }
     }
     let mut result = run(r, args)?;
-    for step in maintenance {
+    for mut step in maintenance {
         if result.code != 0 {
             break;
         }
-        let next = match run(&step, arguments(&step)?) {
+        let next = match (|| {
+            if step.operation == "check" && step.read_data && r.verify_new_snapshot {
+                // The summary identifies the snapshot this backup created even if another client just backed up.
+                let id = result
+                    .stdout
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .filter(|event| event["message_type"] == "summary")
+                    .find_map(|event| event["snapshot_id"].as_str().map(str::to_owned))
+                    .ok_or("Restic did not report the new snapshot ID. Verification could not start.")?;
+                step.snapshot = id;
+                let mut version = r.clone();
+                version.operation = "version".into();
+                let native = run(&version, arguments(&version)?)
+                    .is_ok_and(|output| output.code == 0 && supports_snapshot_check(&output.stdout));
+                step.operation = if native {
+                    "check_snapshot"
+                } else {
+                    "verify_snapshot_data"
+                }.into();
+            }
+            run(&step, arguments(&step)?)
+        })() {
             Ok(output) => output,
             Err(error) => Output {
                 interrupted_maintenance: None,
+                repository_id: None,
                 stdout: String::new(),
                 stderr: error,
                 code: 1,
             },
         };
+        let name = if matches!(step.operation.as_str(), "check_snapshot" | "verify_snapshot_data") {
+            "snapshot verification"
+        } else {
+            &step.operation
+        };
         result.stdout.push_str(&format!(
             "\nAutomatic maintenance: {}\n{}",
-            step.operation, next.stdout
+            name, next.stdout
         ));
         result.stderr.push_str(&next.stderr);
         result.code = next.code;
         if next.code != 0 {
-            result.interrupted_maintenance = Some(step.operation.clone());
-            result.stderr.push_str(&format!("\nBackup completed; automatic {} failed or was cancelled. Remaining maintenance skipped.\n", step.operation));
+            result.interrupted_maintenance = Some(name.into());
+            result.stderr.push_str(&format!("\nBackup completed; automatic {} failed or was cancelled. Remaining maintenance skipped.\n", name));
         }
     }
     Ok(result)
@@ -680,16 +786,38 @@ fn run_command_with_preview(
     executable: &Path,
     preview: Option<MatchBatch>,
 ) -> Result<Output, String> {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if matches!(
+        r.operation.as_str(),
+        "check" | "check_snapshot" | "verify_snapshot_data" | "probe" | "snapshots" | "stats"
+    ) {
+        return crate::health::run(r, args, |request, args| {
+            run_command_raw(request, args, cancelled, executable, None)
+        });
+    }
+    run_command_raw(r, args, cancelled, executable, preview)
+}
+
+fn run_command_raw(
+    r: &Request,
+    args: Vec<String>,
+    cancelled: &AtomicBool,
+    executable: &Path,
+    preview: Option<MatchBatch>,
+) -> Result<Output, String> {
     let command = command(r, &args, executable)?;
     let is_search = r.operation == "search_snapshot";
     let mut result = if let Some(mut publish) = preview.filter(|_| is_search) {
         let mut parser = SearchPreview::new(r)?;
-        capture_command_observing(command, cancelled, is_search, move |bytes| {
+        capture_command_observing(command, cancelled, is_search, false, move |bytes| {
             let matches = parser.read(bytes);
             if !matches.is_empty() && !cancelled.load(Ordering::Relaxed) {
                 publish(matches);
             }
         })?
+    } else if r.operation == "verify_snapshot_data" {
+        // Restic reads the selected snapshot as an archive. Discard the stream without buffering backup contents.
+        capture_command_observing(command, cancelled, false, true, |_| {})?
     } else {
         capture_command(command, cancelled, is_search)?
     };
@@ -812,19 +940,21 @@ fn capture_command(
     cancelled: &AtomicBool,
     read_only_search: bool,
 ) -> Result<Output, String> {
-    capture_command_observing(command, cancelled, read_only_search, |_| {})
+    capture_command_observing(command, cancelled, read_only_search, false, |_| {})
 }
 
 fn capture_command_observing(
     mut command: Command,
     cancelled: &AtomicBool,
     read_only_search: bool,
+    discard_stdout: bool,
     mut observe: impl FnMut(&[u8]) + Send,
 ) -> Result<Output, String> {
     use std::{io::Read, thread};
     if cancelled.load(Ordering::SeqCst) || SIGNAL_CANCELLED.load(Ordering::SeqCst) {
         return Ok(Output {
             interrupted_maintenance: None,
+            repository_id: None,
             stdout: String::new(),
             stderr: "Operation cancelled.".into(),
             code: 130,
@@ -843,18 +973,22 @@ fn capture_command_observing(
         command.process_group(0);
     }
     let mut child = command
-        .stdout(Stdio::piped())
+        .stdout(if discard_stdout {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Could not start restic (check that it is on PATH): {e}"))?;
-    let mut stdout = child.stdout.take().unwrap();
+    let stdout = child.stdout.take();
     let mut stderr = child.stderr.take().unwrap();
     thread::scope(|scope| {
         #[cfg(unix)]
         if read_only_search {
             return capture_output(
                 &mut child,
-                scope.spawn(move || read_search_pipe(stdout, cancelled, observe)),
+                scope.spawn(move || read_search_pipe(stdout.expect("Search stdout is piped"), cancelled, observe)),
                 scope.spawn(move || read_search_pipe(stderr, cancelled, |_| {})),
                 cancelled,
                 read_only_search,
@@ -864,6 +998,9 @@ fn capture_command_observing(
             &mut child,
             scope.spawn(move || {
                 let mut bytes = Vec::new();
+                let Some(mut stdout) = stdout else {
+                    return Ok(bytes);
+                };
                 let mut chunk = [0; 8192];
                 loop {
                     match stdout.read(&mut chunk) {
@@ -944,6 +1081,7 @@ fn capture_output(
         .map_err(|e| e.to_string())?;
     Ok(Output {
         interrupted_maintenance: None,
+        repository_id: None,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
         code: if interrupted.is_some()
@@ -1006,6 +1144,7 @@ mod tests {
                     stderr: String::new(),
                     code: 0,
                     interrupted_maintenance: None,
+                    repository_id: None,
                 })
             })
         };
@@ -1040,6 +1179,7 @@ mod tests {
                     stderr: String::new(),
                     code: 0,
                     interrupted_maintenance: None,
+                    repository_id: None,
                 })
             }).unwrap();
             serde_json::from_str::<serde_json::Value>(&output.stdout).unwrap()
@@ -1082,7 +1222,7 @@ mod tests {
                 "-c",
                 r#"printf '%s\n' '{"struct_type":"node","path":"/report.pdf"}'; sleep 10"#,
             ]);
-            capture_command_observing(command, &trigger, true, move |bytes| {
+            capture_command_observing(command, &trigger, true, false, move |bytes| {
                 for entry in parser.read(bytes) {
                     let _ = send.send(entry);
                 }
@@ -1110,6 +1250,7 @@ mod tests {
                 stderr: String::new(),
                 code: 0,
                 interrupted_maintenance: None,
+                repository_id: None,
             })
         })
         .unwrap();
@@ -1290,6 +1431,7 @@ mod tests {
             calls.push(step.operation.clone());
             Ok(Output {
                 interrupted_maintenance: None,
+                repository_id: None,
                 stdout: String::new(),
                 stderr: String::new(),
                 code: 0,
@@ -1562,6 +1704,7 @@ mod tests {
                 operations.push(step.operation.clone());
                 Ok(Output {
                     interrupted_maintenance: None,
+                    repository_id: None,
                     stdout: String::new(),
                     stderr: String::new(),
                     code: 0,
@@ -1624,6 +1767,59 @@ mod tests {
     }
 
     #[test]
+    fn manual_backup_selects_native_snapshot_check_or_readback_by_restic_version() {
+        let mut request = request(Path::new("/unused"), "backup");
+        request.paths = vec![std::env::temp_dir().to_string_lossy().into_owned()];
+        request.verify_new_snapshot = true;
+        request.maintenance = Some(Maintenance {
+            keep_last: 2,
+            keep_daily: 0,
+            keep_weekly: 0,
+            keep_monthly: 0,
+            read_data: true,
+        });
+        let id = "a".repeat(64);
+        for (version, verification, code) in [
+            ("restic 0.18.1 compiled with go1.25.0", "verify_snapshot_data", 0),
+            ("restic 0.19.0 compiled with go1.26.0", "check_snapshot", 0),
+            ("restic 0.20.0 compiled with go1.26.0", "check_snapshot", 1),
+            ("unrecognized version", "verify_snapshot_data", 0),
+        ] {
+            let mut calls = Vec::new();
+            let outcome = execute_with(&request, |step, args| {
+                calls.push(step.operation.clone());
+                let stdout = match step.operation.as_str() {
+                    "version" => version.into(),
+                    "backup" => serde_json::json!({"message_type":"summary", "snapshot_id": id}).to_string(),
+                    _ => String::new(),
+                };
+                if step.operation == verification {
+                    assert_eq!(step.snapshot, id);
+                    let expected = if verification == "check_snapshot" {
+                        ["check", "--read-data", &id]
+                    } else {
+                        ["dump", &id, "/"]
+                    };
+                    assert!(args.ends_with(&expected.map(str::to_owned)));
+                }
+                Ok(Output {
+                    stdout,
+                    stderr: String::new(),
+                    code: if step.operation == verification { code } else { 0 },
+                    interrupted_maintenance: None,
+                    repository_id: None,
+                })
+            }).unwrap();
+            let mut expected = vec!["unlock", "backup", "version", verification];
+            if code == 0 {
+                expected.extend(["forget", "prune"]);
+            }
+            assert_eq!(calls, expected);
+            assert_eq!(outcome.code, code);
+        }
+    }
+
+    #[test]
     fn automatic_maintenance_orders_steps_and_stops_on_failure() {
         let mut r = request(Path::new("/tmp/repository"), "backup");
         r.paths = vec![std::env::temp_dir().to_str().unwrap().into()];
@@ -1655,6 +1851,7 @@ mod tests {
                 }
                 Ok(Output {
                     interrupted_maintenance: None,
+                    repository_id: None,
                     stdout: step.operation.clone(),
                     stderr: String::new(),
                     code: if step.operation == failed { code } else { 0 },
@@ -1674,6 +1871,7 @@ mod tests {
             calls.push(step.operation.clone());
             Ok(Output {
                 interrupted_maintenance: None,
+                repository_id: None,
                 stdout: String::new(),
                 stderr: String::new(),
                 code: 0,
@@ -1699,6 +1897,7 @@ mod tests {
             calls.push(step.operation.clone());
             Ok(Output {
                 interrupted_maintenance: None,
+                repository_id: None,
                 stdout: String::new(),
                 stderr: String::new(),
                 code: 0,
@@ -1721,6 +1920,7 @@ mod tests {
                 calls.push(request.operation.clone());
                 Ok(Output {
                     interrupted_maintenance: None,
+                    repository_id: None,
                     stdout: "[]".into(),
                     stderr: String::new(),
                     code: 0,
@@ -1750,6 +1950,7 @@ mod tests {
             );
             Ok(Output {
                 interrupted_maintenance: None,
+                repository_id: None,
                 stdout: String::new(),
                 stderr: "access denied".into(),
                 code: 1,
@@ -1763,6 +1964,7 @@ mod tests {
             assert_eq!(request.operation, "unlock");
             Ok(Output {
                 interrupted_maintenance: None,
+                repository_id: None,
                 stdout: String::new(),
                 stderr: "repository does not exist".into(),
                 code: 10,
@@ -1790,6 +1992,7 @@ mod tests {
                 assert!(args.iter().any(|arg| arg == "--insecure-no-password"));
                 Ok(Output {
                     interrupted_maintenance: None,
+                    repository_id: None,
                     stdout: String::new(),
                     stderr: String::new(),
                     code,
@@ -1907,6 +2110,45 @@ mod tests {
         let path: serde_json::Value = serde_json::from_str(&run(&search)).unwrap();
         assert_eq!(path["matches"][0]["path"], report.to_str().unwrap());
 
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    #[ignore = "requires real restic and an isolated app data directory"]
+    fn manual_backup_verifies_only_the_new_snapshot() {
+        let base = std::env::temp_dir().join(format!("rbackup-verify-new-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let repository = base.join("repository");
+        let source = base.join("source.txt");
+        std::fs::write(&source, "older snapshot").unwrap();
+        success(request(&repository, "init"));
+        let mut backup = request(&repository, "backup");
+        backup.paths = vec![source.to_string_lossy().into_owned()];
+        success(backup.clone());
+
+        std::fs::write(&source, "new snapshot data").unwrap();
+        backup.verify_new_snapshot = true;
+        backup.maintenance = Some(Maintenance {
+            keep_last: 2,
+            keep_daily: 0,
+            keep_weekly: 0,
+            keep_monthly: 0,
+            read_data: true,
+        });
+        let output = success(backup);
+        assert!(output.stdout.contains("Automatic maintenance: snapshot verification"));
+        assert!(!output.stdout.contains("new snapshot data"), "archive bytes must be discarded");
+
+        let snapshots = success(request(&repository, "snapshots"));
+        let list: Vec<serde_json::Value> = serde_json::from_str(&snapshots.stdout).unwrap();
+        assert_eq!(list.len(), 2);
+        let latest = list.iter().max_by_key(|snapshot| snapshot["time"].as_str()).unwrap();
+        let health = serde_json::to_value(crate::health::read(&snapshots.repository_id.unwrap()).unwrap()).unwrap();
+        let checks = health["snapshotChecks"].as_object().unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[latest["id"].as_str().unwrap()]["status"], "dataVerified");
+        assert!(health["repository"].is_null());
         std::fs::remove_dir_all(base).unwrap();
     }
 

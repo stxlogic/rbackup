@@ -23,6 +23,10 @@
 - Check matches from one snapshot and use **Restore selected** to recover them directly from Find. To restore another snapshot, clear the selection and choose a new empty destination.
 - Invalid regular expressions are reported before Restic runs. Snapshot listing failures identify the affected snapshot and leave successful results available.
 
+## Open items
+
+- Document Snapshot Find’s Rust regex syntax in the user guide and link to the [Rust regex syntax reference](https://docs.rs/regex/latest/regex/#syntax). Include examples for filename and full-path matching and show how `(?i)` enables case-insensitive matching.
+
 ## Acceptance checks
 
 - Find a file by part of its name and a folder by part of its name. Verify case-insensitive matching and literal punctuation.

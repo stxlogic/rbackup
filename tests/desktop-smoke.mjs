@@ -78,6 +78,10 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await command(`/element/${elements[0][elementKey]}/click`, "POST", {});
     };
     const button = name => click("xpath", `//main//button[starts-with(normalize-space(.), "${name}") and not(@disabled)]`);
+    const browseSnapshot = async () => {
+        await click("css selector", '.snapshot-history-row button[title="Snapshot actions"]');
+        await button("Browse / restore");
+    };
     const fill = async (label, text) => {
         const input = await command("/element", "POST", { using: "xpath", value: `//label[starts-with(normalize-space(.), "${label}")]/input` });
         await command(`/element/${input[elementKey]}/clear`, "POST", {});
@@ -121,7 +125,7 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await nav("Snapshots");
         const filter = await command("/element", "POST", { using: "css selector", value: 'input[aria-label="Filter snapshots"]' });
         await command(`/element/${filter[elementKey]}/value`, "POST", { text: source });
-        await click("css selector", 'button[title="Browse / restore"]');
+        await browseSnapshot();
         await waitFor("Browse workspace", () => execute(`
             return document.querySelector(".breadcrumb").textContent.replace(/\\s+/g, " ").trim() === "Workspace / Snapshots / Browse"
                 && !!document.querySelector(".main-content .snapshot-browser-page")
@@ -129,7 +133,7 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         `));
         await click("css selector", ".breadcrumb button");
         assert.equal(await execute('return document.querySelector(".snapshot-filter input").value'), source);
-        await click("css selector", 'button[title="Browse / restore"]');
+        await browseSnapshot();
         await waitFor("collapsed snapshot root", () => execute(`
             return !!document.querySelector('[data-tree-path="/"][aria-expanded="false"]')
                 && document.querySelectorAll(".browser-files [role=treeitem]").length === 1;

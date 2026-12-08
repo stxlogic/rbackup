@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 const statuses = {
     unverified: { label: "Unverified", detail: "No completed integrity check covers this item.", tone: "" },
@@ -14,22 +14,21 @@ type CheckOptions = {
     scope: "snapshot" | "repository";
     snapshotLabel?: string;
     disabled: boolean;
-    structureDisabledReason?: string;
-    onCheck: (readData: boolean) => void;
+    checksDisabled?: boolean;
+    onCheck?: (readData: boolean) => void;
 };
 
-export function CheckMenu({ scope, snapshotLabel, disabled, structureDisabledReason, onCheck, children, detail, statusLabel }: CheckOptions & {
-    children?: ReactNode;
-    detail?: string;
-    statusLabel?: string;
+type SnapshotAction = { label: string; disabled?: boolean; danger?: boolean; onClick: () => void };
+
+export function CheckMenu({ scope, snapshotLabel, disabled, checksDisabled, onCheck, actions = [] }: CheckOptions & {
+    actions?: SnapshotAction[];
 }) {
     const id = useId();
     const button = useRef<HTMLButtonElement>(null);
     const menu = useRef<HTMLDivElement>(null);
     const point = useRef<{ x: number; y: number } | null>(null);
     const [open, setOpen] = useState(false);
-    const menuLabel = scope === "snapshot" ? `Check snapshot ${snapshotLabel}` : "Check repository";
-    const target = snapshotLabel ? `snapshot ${snapshotLabel}` : "repository";
+    const menuLabel = scope === "snapshot" ? `Snapshot ${snapshotLabel} actions` : "Check repository";
 
     useEffect(() => {
         if (!open) return;
@@ -84,14 +83,22 @@ export function CheckMenu({ scope, snapshotLabel, disabled, structureDisabledRea
 
     function choose(readData: boolean) {
         close();
-        onCheck(readData);
+        onCheck?.(readData);
+    }
+
+    function actionItem(action: SnapshotAction) {
+        return <button key={action.label} type="button" role="menuitem" disabled={action.disabled}
+            className={action.danger ? "menu-danger" : undefined}
+            onClick={() => { close(); action.onClick(); }}>
+            {action.label}
+        </button>;
     }
 
     return <>
-        <button ref={button} type="button" className={children ? "health-trigger" : undefined}
+        <button ref={button} type="button"
             popoverTarget={id} disabled={disabled} aria-expanded={open} aria-haspopup="menu"
-            aria-label={statusLabel ? `${statusLabel}. Integrity checks for ${target}` : undefined}
-            title={detail} aria-description={detail}
+            aria-label={snapshotLabel ? `Actions for snapshot ${snapshotLabel}` : undefined}
+            title={snapshotLabel ? "Snapshot actions" : undefined}
             onClick={() => { point.current = null; }}
             onContextMenu={event => {
                 if (snapshotLabel || disabled || !menu.current) return;
@@ -101,12 +108,15 @@ export function CheckMenu({ scope, snapshotLabel, disabled, structureDisabledRea
                 position();
                 menu.current.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
             }}>
-            {children ?? "Run integrity check"}
-            <svg className="health-chevron" viewBox="0 0 12 12" aria-hidden="true">
-                <path d="m3 4.5 3 3 3-3" />
-            </svg>
+            {snapshotLabel ? <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" />
+            </svg> : <>Run integrity check
+                <svg className="health-chevron" viewBox="0 0 12 12" aria-hidden="true">
+                    <path d="m3 4.5 3 3 3-3" />
+                </svg>
+            </>}
         </button>
-        <div ref={menu} id={id} popover="manual" className="health-menu" role="menu" aria-label={menuLabel}
+        <div ref={menu} id={id} popover="manual" className={snapshotLabel ? "health-menu snapshot-row-menu" : "health-menu"} role="menu" aria-label={menuLabel}
             onToggle={event => {
                 const isOpen = event.newState === "open";
                 setOpen(isOpen);
@@ -138,32 +148,28 @@ export function CheckMenu({ scope, snapshotLabel, disabled, structureDisabledRea
                 options[next]?.focus();
             }}>
             <div role="presentation" className="health-menu-scope">{menuLabel}</div>
-            <button type="button" role="menuitem" disabled={!!structureDisabledReason} onClick={() => choose(false)}>
-                <strong>Structure only</strong>
-                <span>{structureDisabledReason ?? "Check metadata and references"}</span>
-            </button>
-            <button type="button" role="menuitem" onClick={() => choose(true)}>
-                <strong>Full data</strong>
-                <span>Read and verify stored data</span>
-            </button>
+            {actions.filter(action => !action.danger).map(actionItem)}
+            {onCheck && <>
+                {actions.length > 0 && <div role="separator" className="health-menu-divider" />}
+                <button type="button" role="menuitem" disabled={checksDisabled} onClick={() => choose(false)}>
+                    <strong>{snapshotLabel ? "Verify structure" : "Structure only"}</strong>
+                    <span>Check metadata and references</span>
+                </button>
+                <button type="button" role="menuitem" disabled={checksDisabled} onClick={() => choose(true)}>
+                    <strong>{snapshotLabel ? "Verify full data" : "Full data"}</strong>
+                    <span>Read and verify stored data</span>
+                </button>
+            </>}
+            {actions.filter(action => action.danger).map(actionItem)}
         </div>
     </>;
 }
 
-export default function HealthStatus({ check, options, verifying = false }: {
-    check?: HealthCheck | null;
-    options?: CheckOptions;
-    verifying?: boolean;
-}) {
-    const status = verifying
-        ? { label: "Verifying", detail: "An integrity check is running.", tone: "result-progress" }
-        : statuses[check?.status ?? "unverified"];
-    const date = !options?.snapshotLabel && check && new Date(check.time * 1000);
-    const label = <span className={`health-label ${status.tone}`}>{status.label}</span>;
+export default function HealthStatus({ check }: { check?: HealthCheck | null }) {
+    const status = statuses[check?.status ?? "unverified"];
+    const date = check && new Date(check.time * 1000);
     return <div className="health-status">
-        {options ? <CheckMenu {...options} disabled={options.disabled || verifying} detail={status.detail} statusLabel={status.label}>
-            {label}
-        </CheckMenu> : <span tabIndex={0} title={status.detail} aria-description={status.detail}>{label}</span>}
+        <span tabIndex={0} title={status.detail} aria-description={status.detail} className={`health-label ${status.tone}`}>{status.label}</span>
         {date && <time dateTime={date.toISOString()}>{date.toLocaleString()}</time>}
     </div>;
 }

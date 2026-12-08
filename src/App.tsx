@@ -4,7 +4,6 @@ import { getTauriVersion } from "@tauri-apps/api/app";
 import "./App.css";
 import { loadProfiles, type Profile } from "./profiles";
 import { isMissingRepository, pendingPasswordFile } from "./repositoryConnection";
-import FolderIcon from "./FolderIcon";
 import HealthStatus, { CheckMenu, type HealthCheck } from "./HealthStatus";
 import SnapshotSearch from "./SnapshotSearch";
 import SnapshotBrowser, { type Entry, type SearchResult, type Snapshot } from "./SnapshotBrowser";
@@ -35,7 +34,6 @@ type BackupStep = keyof typeof backupSteps;
 type RepositoryHealth = {
     repository: HealthCheck | null;
     attempt: HealthCheck | null;
-    snapshotChecks: Record<string, HealthCheck>;
     stats?: { time: number; total_size: number; total_file_count: number } | null;
 };
 
@@ -217,10 +215,9 @@ function App() {
         const timer = window.setInterval(tick, 1000);
         return () => window.clearInterval(timer);
     }, [backupStep]);
-    const [verifyingSnapshot, setVerifyingSnapshot] = useState<string>();
     const [cancelling, setCancelling] = useState(false);
     const [cancelError, setCancelError] = useState("");
-    const [feedbackTarget, setFeedbackTarget] = useState<{ tab: string; action: string }>();
+    const [feedbackTarget, setFeedbackTarget] = useState<{ tab: string; action: string; snapshot?: string }>();
     const [notice, setNotice] = useState("");
     const [noticeTone, setNoticeTone] = useState<"success" | "warning" | "error">("error");
     const [output, setOutput] = useState("");
@@ -353,9 +350,10 @@ function App() {
         const dryRun = extra.dryRun === true;
         const backupPreview = operation === "backup" && dryRun;
         const retentionPreview = operation === "forget" && dryRun;
-        const snapshotCheck = operation === "check_snapshot" || operation === "verify_snapshot_data";
+        const snapshotCheck = operation === "check_snapshot";
         const integrityCheck = operation === "check" || snapshotCheck;
-        setFeedbackTarget({ tab, action: operation });
+        const preserveConnectionOnCancel = dryRun || integrityCheck || operation === "unlock" || operation === "stats";
+        setFeedbackTarget({ tab, action: operation, snapshot: snapshotCheck && typeof extra.snapshot === "string" ? extra.snapshot : undefined });
         const label = backupPreview ? "backup preview" : retentionPreview ? "retention preview"
             : snapshotCheck ? "snapshot verification" : operation === "unlock" ? "lock cleanup" : operation;
         let reloadSnapshots = false;
@@ -367,7 +365,6 @@ function App() {
         if (showBackupSteps) beginStep("prepare");
         setCancelling(false); setCancelError("");
         setBusy(label); setNotice(""); setNoticeTone("error"); setOutput("");
-        if (integrityCheck && typeof extra.snapshot === "string") setVerifyingSnapshot(extra.snapshot);
         try {
             if (!desktop) throw new Error("Open the desktop app with npm run tauri dev to run restic. Browser mode only previews the interface.");
             const onStep = showBackupSteps ? new Channel<BackupStep>(beginStep) : undefined;
@@ -391,9 +388,10 @@ function App() {
                 setNoticeTone("warning");
                 setNotice(operation === "snapshots"
                     ? connected ? "Repository refresh cancelled." : "Repository connection cancelled."
-                    : dryRun || integrityCheck || operation === "unlock" ? `${label} cancelled.`
-                        : `${label} cancelled. Changes already made are not undone. Refresh repository data before continuing.`);
-                if (dryRun || integrityCheck || operation === "unlock") return null;
+                    : operation === "stats" ? "Statistics refresh cancelled."
+                        : preserveConnectionOnCancel ? `${label} cancelled.`
+                            : `${label} cancelled. Changes already made are not undone. Refresh repository data before continuing.`);
+                if (preserveConnectionOnCancel) return null;
                 setConnected(false); setSnapshots([]); setSelected(""); setSnapshotView("history"); setPreview("");
                 return null;
             }
@@ -412,6 +410,7 @@ function App() {
             if (operation !== "snapshots") setNotice(backupPreview ? "Backup preview completed. No snapshot was created."
                 : retentionPreview ? "Retention preview ready. Open Logs to review it."
                     : operation === "unlock" ? "Stale lock cleanup completed."
+                    : snapshotCheck ? "Snapshot verification completed."
                     : operation === "backup" ? (profile.maintenance ? "Backup and automatic maintenance completed." : "Backup completed.")
                         : `${operation} completed successfully.`);
             return result;
@@ -440,7 +439,6 @@ function App() {
                 }
             }
             setBusy(""); setCancelling(false);
-            if (integrityCheck) setVerifyingSnapshot(undefined);
             if (showBackupSteps) setBackupStep(undefined);
         }
     }
@@ -721,16 +719,19 @@ function App() {
                     : `Running ${busy}… Keep the app open until it finishes.`;
     const statusClass = `status${busy || notice ? " visible" : ""} status-${busy ? "progress" : noticeTone}`;
     const statusMessage = busy ? progressText : notice;
+    function cancelLink() {
+        return <a className="action-cancel" href="#" aria-disabled={cancelling || undefined} onClick={event => {
+            event.preventDefault();
+            if (!cancelling) void cancelOperation();
+        }}>{cancelling ? "Cancelling…" : "Cancel"}</a>;
+    }
     function actionFeedback(...actions: string[]) {
         if (busy === "scheduled snapshot refresh" || (!busy && !notice) || feedbackTarget?.tab !== tab || !actions.includes(feedbackTarget.action)) return null;
         const canCancel = !!busy && busy !== "profile removal";
         return <div className={`${statusClass} action-feedback`}>
             <span role="status">{statusMessage}</span>
             {busy && backupStep && !cancelling && <small> · {Math.floor(stepSeconds / 60)}m {String(stepSeconds % 60).padStart(2, "0")}s on this step</small>}
-            {canCancel && <a className="action-cancel" href="#" aria-disabled={cancelling || undefined} onClick={event => {
-                event.preventDefault();
-                if (!cancelling) void cancelOperation();
-            }}>{cancelling ? "Cancelling…" : "Cancel"}</a>}
+            {canCancel && cancelLink()}
             {canCancel && cancelError && <div role="alert" className="result-error">{cancelError}</div>}
         </div>;
     }
@@ -855,6 +856,8 @@ function App() {
                         <section className="card"><h2>Repository health</h2>
                             <HealthStatus check={health?.repository ?? health?.attempt} />
                             {health?.repository && health.attempt?.status === "checkIncomplete" && <p className="result-warning">Latest check incomplete · {new Date(health.attempt.time * 1000).toLocaleString()}</p>}
+                            <button type="button" disabled={repositoryChecks.disabled} onClick={() => repositoryChecks.onCheck(false)}>Check structure</button>
+                            <button type="button" disabled={repositoryChecks.disabled} onClick={() => repositoryChecks.onCheck(true)}>Verify full data</button>
                             <button disabled={searching} onClick={() => void run("stats")}>{stats ? "Refresh statistics" : "Load statistics"}</button>
                             {actionFeedback("check", "stats")}<div className="tip">Keep your repository password somewhere safe. A backup is useful only if you can restore it.</div></section></div>
                 </>}
@@ -924,16 +927,18 @@ function App() {
                                 <input aria-label="Filter snapshots" placeholder="Filter by host, path, tag or ID…" value={query} onChange={e => setQuery(e.target.value)} />
                             </div>
                         </div>
-                        {actionFeedback("delete snapshot", "restore", "check_snapshot", "verify_snapshot_data")}
+                        {actionFeedback("delete snapshot", "restore")}
                         {noticeTone === "error" && actionFeedback("mount")}
                         {!filtered.length ? <div className="empty">{connected ? "No matching snapshots. Create a backup to get started." : "Connect to your repository to load its snapshots."}</div> :
                             <div className="table-scroll snapshot-history-list" role="region" aria-label="Snapshot history" tabIndex={0}>
                                 <table>
-                                    <thead><tr><th>ID</th><th>Created</th><th>Host</th><th>Sources</th><th>Tags</th><th>Health</th><th>Actions</th></tr></thead>
+                                    <thead><tr><th>ID</th><th>Created</th><th>Host</th><th>Sources</th><th>Tags</th><th>Actions</th></tr></thead>
                                     <tbody>{filtered.map(snapshot => {
                                         const label = snapshot.short_id || snapshot.id.slice(0, 8);
                                         const sources = snapshot.paths.join(", ");
                                         const isMounted = mounted?.repository === profile.repository && mounted.snapshot === snapshot.id;
+                                        const verificationTarget = feedbackTarget?.snapshot === snapshot.id;
+                                        const verifying = verificationTarget && busy === "snapshot verification";
                                         return <tr key={snapshot.id} className={`snapshot-history-row${selected === snapshot.id ? " selected" : ""}`}
                                             onClick={event => {
                                                 if (!busy && !listing && !mountBusy && !(event.target as Element).closest("button")) {
@@ -946,27 +951,24 @@ function App() {
                                             <td>{snapshot.hostname}</td>
                                             <td><span className="snapshot-sources" title={sources || undefined}>{sources || "—"}</span></td>
                                             <td>{snapshot.tags?.join(", ") || "—"}</td>
-                                            <td>
-                                                <HealthStatus check={health?.snapshotChecks?.[snapshot.id]}
-                                                    verifying={verifyingSnapshot === snapshot.id} options={{
-                                                    scope: "snapshot",
-                                                    snapshotLabel: label,
-                                                    disabled: searching || !connected,
-                                                    structureDisabledReason: canVerifySnapshot ? undefined : "Requires restic 0.19 or later",
-                                                    onCheck: readData => void run(canVerifySnapshot ? "check_snapshot" : "verify_snapshot_data", { snapshot: snapshot.id, readData }),
-                                                }} />
-                                            </td>
                                             <td><div className="snapshot-actions">
-                                                <button type="button" title="Browse / restore" aria-label={`Browse or restore snapshot ${label}`} disabled={searching} onClick={() => openBrowser(snapshot.id)}>
-                                                    <FolderIcon />
-                                                </button>
-                                                <button type="button" title={isMounted ? "Snapshot mounted" : "Mount snapshot"} aria-label={isMounted ? `Snapshot ${label} is mounted` : `Mount snapshot ${label}`} disabled={searching || !connected || isMounted} onClick={() => void mountAction("start", snapshot.id)}>
-                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M12 11V3m-4 4 4-4 4 4M16 17.5h2" /></svg>
-                                                </button>
-                                                <button type="button" className="danger" title="Delete snapshot" aria-label={`Delete snapshot ${label}`} disabled={searching || !connected || mounted?.repository === profile.repository} onClick={() => { setSnapshotToDelete(snapshot); deleteDialog.current?.showModal(); }}>
-                                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7" /></svg>
-                                                </button>
-                                            </div></td>
+                                                <CheckMenu scope="snapshot" snapshotLabel={label} disabled={searching} checksDisabled={!connected}
+                                                    onCheck={canVerifySnapshot ? readData => void run("check_snapshot", { snapshot: snapshot.id, readData }) : undefined}
+                                                    actions={[
+                                                        { label: "Browse / restore", onClick: () => openBrowser(snapshot.id) },
+                                                        { label: isMounted ? "Snapshot mounted" : "Mount snapshot", disabled: !connected || isMounted, onClick: () => void mountAction("start", snapshot.id) },
+                                                        { label: "Delete snapshot", danger: true, disabled: !connected || mounted?.repository === profile.repository,
+                                                            onClick: () => { setSnapshotToDelete(snapshot); deleteDialog.current?.showModal(); } },
+                                                    ]} />
+                                            </div>
+                                                {verificationTarget && (verifying || (!busy && notice)) && <div className="snapshot-verification-feedback">
+                                                    <span role="status" className={`result-${verifying ? "progress" : noticeTone}`} title={verifying ? undefined : notice}>
+                                                        {verifying ? "Verifying…" : noticeTone === "success" ? "Check passed" : noticeTone === "warning" ? "Cancelled" : "Check failed"}
+                                                    </span>
+                                                    {verifying && cancelLink()}
+                                                    {verifying && cancelError && <span role="alert" className="result-error" title={cancelError}>Cancel failed</span>}
+                                                </div>}
+                                            </td>
                                         </tr>;
                                     })}</tbody>
                                 </table>

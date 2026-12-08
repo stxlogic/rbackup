@@ -1,0 +1,77 @@
+# Repository and scheduling reference
+
+See the [README](../README.md) for the backup and restore workflow.
+
+## Remote repositories
+
+Remote backend support uses restic repository URLs and credentials inherited from the environment launching the desktop app. No provider-specific credential manager is included. Avoid credentials in URLs because profile metadata is stored unencrypted.
+
+For AWS S3 or compatible storage, select **S3** under **Repository type** and enter the service endpoint, bucket, and optional repository prefix. Select **Use S3 location**, then **Connect repository**. Configure provider credentials for the desktop process and the scheduled account, for example through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with `AWS_SESSION_TOKEN` for temporary credentials. Set `AWS_DEFAULT_REGION` in those environments when the provider requires a region override.
+
+SFTP connections use non-interactive SSH batch mode with strict host-key verification. Set up an SSH key or agent and verify the server's host key outside the app first; missing authentication or unknown/changed host keys fail in the app instead of asking for passwords or host approval. An encrypted SSH key must already be unlocked through an agent. The restic repository password and password file are separate from SSH authentication. These rules apply to stale-lock cleanup, manual backups, automatic maintenance and scheduled backups. On Windows, restic is launched without a console window; native Windows verification is still required for SSH subprocess behavior.
+
+## Mount snapshots
+
+**Mount snapshot** uses Restic’s read-only FUSE mount on Linux and macOS. On Linux, install FUSE and `fusermount3` or `fusermount`. On macOS, install FUSE-T or macFUSE and complete its setup. The [Restic mount documentation](https://restic.readthedocs.io/en/stable/050_restore.html#restoring-using-mount) links to both macOS options.
+
+The repository is mounted in a private temporary directory. The workspace banner’s **Browse mounted snapshot** opens it in the app, and **Copy path** lets you open the selected snapshot in your file manager. In Finder, use **Go → Go to Folder** and paste the path. Snapshot symbolic links are displayed without following their targets. One repository can be mounted at a time.
+
+Use **Unmount** before repository maintenance. Restic’s live repository lock protects mounted data from pruning. The app also unmounts on normal exit. After a crash or forced quit, the mountpoint is the `files` directory above `ids/`. To unmount it manually, use `/sbin/umount <mountpoint>` on macOS or `fusermount3 -u <mountpoint>` on Linux. Windows supports the built-in snapshot browser and restores.
+
+To test a macOS mount, use a disposable repository with a known file. Confirm that the file opens from the mounted snapshot in Finder, unmount in rbackup, and check that the mount path disappears. Mount again and quit the app to check exit cleanup. The opt-in smoke test exercises the Restic mount command, read-only access, and cleanup on a machine with FUSE installed.
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib mount::tests::real_fuse_mount_exposes_selected_snapshot_and_unmounts -- --ignored --exact
+```
+
+## Scheduled backups (Linux)
+
+1. Configure the repository, sources, exclusions, and tags. Use **Connect repository** in Repository settings before enabling the schedule.
+2. Open **Backup → Backup schedule**, select daily or weekly, choose a local time and weekdays, then turn on **Enable scheduled backups**. Schedule settings save automatically. Turning the switch off keeps your frequency, time, and weekdays for the next time you enable it. Every profile defaults to daily 3:00 AM **disabled**. No legacy schedule is activated automatically.
+3. The panel shows the next timer occurrence, active/waiting state, last result, and the last 100 journal lines (up to 64,000 characters). **Cancel scheduled backup** stops running or queued work. Closing the app does not cancel a scheduled service.
+
+Scheduled jobs always create snapshots; the manual backup dry-run checkbox does not affect them. Automatic maintenance runs after a successful backup when enabled for that profile. Backups run during your systemd user login session, even with the app closed. A persistent timer catches up once after missed runs when the user manager resumes; it does not replay each missed occurrence or wake a sleeping computer. Scheduling before login requires separately configuring systemd user lingering; the app does not change it. Local times and daylight-saving behavior follow systemd and the computer's timezone. Failed runs are recorded without automatic retries.
+
+Schedule metadata and the backup settings snapshot live in `~/.local/share/tauri-backup-manager/schedules/<profile-id>.json`, with mode 0600 inside an owner-only directory. Password text is never included. Last-run results are in `<profile-id>.status.json`. Other app processes share `~/.local/share/tauri-backup-manager/operation.lock`. Do not delete lock files while operations are running; locks are released by closing their descriptors.
+
+Timers and services are named `tauri-backup-manager-<profile-id>.timer` and `.service` under `$XDG_CONFIG_HOME/systemd/user` (default `~/.config/systemd/user`). Saving validates the calendar with `systemd-analyze`, captures the absolute restic executable path, and installs/enables the timer. The service launches the app executable with `--scheduled-backup <profile-id>` before any GUI initialization. AppImages use the original AppImage path. Keep that executable installed at its saved location; after moving or deleting an app/build or restic installation, save schedules again. Development-build timers depend on the development executable continuing to exist.
+
+Saved profile edits synchronize to the scheduled configuration after a short debounce; invalid backup settings disable the timer. The currently running backup uses its loaded settings; later runs use the updated profile. Disabling or removing a schedule stops its timer and service first. Removing a profile deletes its rbackup-managed password file when no other profile uses it. Repository data and external password files are preserved. Installation errors restore previous configuration where possible and report recovery errors explicitly.
+
+Scheduled remote backups inherit the **systemd user manager environment**, which may differ from the desktop app or terminal environment. SSH agents, remote provider credentials, and mount availability must work in that session. Missing mounts, unreadable password files, and external active repository locks cause a visible failure; no force-unlock is used. Scheduled cancellation uses SIGINT with a ten-second grace period before forced termination, and service shutdown has a fifteen-second limit. Completed changes are not rolled back.
+
+For troubleshooting (replace `<profile-id>` with the profile's ID):
+
+```sh
+systemctl --user status tauri-backup-manager-<profile-id>.timer
+systemctl --user status tauri-backup-manager-<profile-id>.service
+journalctl --user -u tauri-backup-manager-<profile-id>.service -n 100
+```
+
+Linux scheduling requires an accessible systemd user session.
+
+## Scheduled backups on Windows
+
+In **Repository**, test the repository connection. In **Backup → Backup schedule**, choose a daily or weekly local time and enable the schedule. Changes save automatically. Windows Task Scheduler runs the headless backup using your account while you're signed in, including when the app is closed or the workstation is locked. Windows can start missed runs when the task becomes available. The task runs without elevation, allows battery power, and uses the credentials and drives available to that Windows session. See [Windows Task Scheduler settings](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset).
+
+The app shows the next run, active state, last result, and recent output from the latest run. **Cancel scheduled backup** requests cancellation through the app so the headless runner can stop its restic child. Profile changes update future runs. Invalid settings disable the task, and removing a profile removes its task.
+
+Tasks appear in the Task Scheduler Library as `tauri-backup-manager-<user-SID>-<profile-id>`. Schedule settings, results, and logs are stored under `%LOCALAPPDATA%\tauri-backup-manager\schedules`. The schedule stores the password-file path and the absolute restic executable path. Turn the schedule off and back on after moving the app or restic.
+
+To verify a Windows installation, use a disposable repository and save a schedule. Close the app, select the matching task in Task Scheduler, and click **Run**. Reopen the app to verify the result, output, and snapshot. For a longer run, verify cancellation in the app, then disable the schedule and remove the test profile.
+
+## Automatic maintenance
+
+In **Maintenance → Automatic maintenance**, enable **After each successful backup** for the selected repository. Choose the retention counts (initially 3 last, 7 daily, 4 weekly, and 6 monthly) and optionally enable reading all backup data during the integrity check. Settings save automatically and synchronize to existing scheduled jobs; existing profiles start with automatic maintenance off.
+
+After a successful manual or scheduled backup, the app runs `restic check`, then `restic forget` with the saved automatic retention policy, then `restic prune`. This policy is separate from the manual retention preview controls. Automatic retention deletes snapshots outside the policy and pruning reclaims their unreferenced data. At least one retention count must be positive; invalid policies stop the operation before backup begins. Check uses metadata validation unless reading all data is enabled.
+
+Restic can continue past unreadable files and save a partial snapshot of the readable data. An incomplete backup (exit 3) shows a warning with details in the operation or scheduled-run output. Dry runs, failed backups, incomplete backups, and cancelled backups skip maintenance. A failed or cancelled maintenance step stops all later steps. Backup and maintenance share the operation lock and cancellation handling. Results and output include maintenance; a maintenance failure does not undo the completed backup. Scheduled maintenance runs in the same headless job as the backup, using its verified repository credential on Linux, macOS, and Windows.
+
+## Scheduled backups on macOS
+
+Install rbackup in `/Applications` or another stable location. In **Repository**, test the repository connection. In **Backup → Backup schedule**, choose a daily or weekly local time and enable the schedule. Each enabled profile installs a LaunchAgent in `~/Library/LaunchAgents`. Jobs can run with rbackup closed while you are signed in, and launchd can catch up on calendar events missed during sleep. If rbackup moves, save the schedule again from its new location.
+
+The schedule panel shows the last result and recent output from the last scheduled run. If macOS denies access to a source or destination, review the scheduled-run output and the relevant privacy or background item settings in System Settings. Schedule metadata and the operation lock are stored under `~/.local/share/tauri-backup-manager/`.
+
+To test with a disposable repository, enable a schedule, quit rbackup, and run `launchctl kickstart "gui/$(id -u)/com.michael.backup-manager.schedule.<profile-id>"` with the ID from the LaunchAgent filename. Reopen rbackup to verify the snapshot and logs. Test cancellation during a longer run, then disable the schedule and check that its LaunchAgent file has been removed.

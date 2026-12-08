@@ -1,8 +1,9 @@
 :root {
     --primary-blue: #3269a8;
+    --workspace-background: #f5f5f5;
     font-family: 'DM Sans', system-ui, sans-serif;
     color: #303030;
-    background: #f5f5f5;
+    background: var(--workspace-background);
     font-synthesis: none;
     font-weight: 400;
     line-height: 1.5;
@@ -865,9 +866,9 @@ button:focus-visible {
 }
 
 :root[data-theme="dark"] {
+    --workspace-background: #191919;
     color-scheme: dark;
     color: #e5e5e5;
-    background: #191919;
 }
 
 :root[data-theme="dark"] .sidebar {
@@ -1261,7 +1262,7 @@ button:focus-visible {
 }
 
 .snapshot-history-list th:last-child {
-    width: 128px;
+    width: 96px;
 }
 
 @media (max-width: 720px) {
@@ -1342,6 +1343,8 @@ body {
     flex: 1;
     min-height: 0;
     overflow: auto;
+    background: var(--workspace-background);
+    contain: paint;
     scrollbar-width: none;
     padding-left: var(--workspace-left);
     padding-right: calc(var(--workspace-right) + 11px);
@@ -1891,7 +1894,7 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     gap: 4px;
 }
 
-.snapshot-actions button {
+.snapshot-actions > button {
     display: grid;
     place-items: center;
     flex: 0 0 32px;
@@ -2250,28 +2253,9 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     font-size: 11px;
 }
 
-.snapshot-history-list th:nth-last-child(2) {
-    width: 122px;
-}
-
-@media (max-width: 720px) {
-    .snapshot-history-list th:nth-last-child(2) {
-        width: 78px;
-    }
-}
-
-:root .health-trigger {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    min-height: 28px;
-    height: auto;
-    max-width: 100%;
-    border: 0;
-    padding: 2px 3px;
-    background: transparent;
-    text-align: start;
-    white-space: normal;
+.snapshot-verification-feedback {
+    margin-top: 4px;
+    font-size: 11px;
 }
 
 .health-chevron {
@@ -2342,6 +2326,27 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     white-space: normal;
 }
 
+:root .health-menu .menu-danger {
+    border-top: 1px solid #8884;
+    color: var(--status-error);
+}
+
+.snapshot-row-menu:popover-open {
+    gap: 1px;
+}
+
+:root .snapshot-row-menu button {
+    min-height: 30px;
+    padding-block: 4px;
+    line-height: 1.25;
+}
+
+.health-menu-divider {
+    flex: 0 0 1px;
+    margin: 3px 4px;
+    background: #8884;
+}
+
 .health-menu button span {
     color: var(--menu-secondary);
     font-size: 11px;
@@ -2366,25 +2371,4 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 
 :root[data-theme="dark"] .health-menu button:is(:hover, :focus-visible) {
     background: var(--menu-hover);
-}
-
-@media (max-width: 720px) {
-    .snapshot-history-row .health-trigger {
-        gap: 1px;
-        padding-inline: 0;
-        font-size: 11px;
-        white-space: nowrap;
-    }
-
-    .snapshot-history-row .health-label::before {
-        width: 4px;
-        height: 4px;
-        margin-inline-end: 3px;
-    }
-
-    .snapshot-history-row .health-chevron {
-        flex-basis: 10px;
-        width: 10px;
-        margin-inline-start: 0;
-    }
 }

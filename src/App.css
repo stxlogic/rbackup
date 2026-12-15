@@ -139,11 +139,45 @@ summary:focus-visible {
     font-weight: 500
 }
 
-.nav-item span {
-    font-size: 20px;
-    flex: 0 0 22px;
-    text-align: center;
-    line-height: 22px
+.desktop-sidebar {
+    overflow-y: auto;
+}
+
+.desktop-sidebar .nav-label {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin: 32px 0 8px 12px;
+}
+
+.desktop-sidebar .sidebar-toggle {
+    width: 40px;
+    padding: 0;
+    justify-content: center;
+    margin: 0;
+    flex-shrink: 0;
+}
+
+@media (width > 720px) {
+    .compact-sidebar .desktop-sidebar {
+        width: 64px;
+        padding-inline: 12px;
+    }
+
+    .compact-sidebar .brand,
+    .compact-sidebar .nav-item {
+        justify-content: center;
+        padding: 0;
+    }
+
+    .compact-sidebar .nav-label {
+        margin-left: 0;
+    }
+
+    .compact-sidebar > main {
+        margin-left: 64px;
+        width: calc(100% - 64px);
+    }
 }
 
 .nav-item:hover {
@@ -156,8 +190,8 @@ summary:focus-visible {
     color: #fff
 }
 
-.nav-item:hover span,
-.nav-item.active span {
+.nav-item:hover svg,
+.nav-item.active svg {
     color: #a0ceff
 }
 
@@ -300,8 +334,8 @@ h3 {
 .metrics {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 18px;
-    margin-bottom: 24px
+    gap: 16px;
+    margin-bottom: 20px
 }
 
 .metrics :is(article, .snapshot-metric) {
@@ -310,7 +344,7 @@ h3 {
     background: white;
     border: 1px solid #e3e3e3;
     border-radius: 10px;
-    padding: 22px
+    padding: 20px
 }
 
 .snapshot-metric {
@@ -329,34 +363,99 @@ h3 {
     text-decoration: underline
 }
 
-.metrics :is(article, .snapshot-metric)>span {
-    font-size: 10px;
-    letter-spacing: 1.2px;
-    color: #828282;
-    font-weight: 600
+.metrics :is(article, .snapshot-metric)>span,
+.metrics small {
+    display: block;
+    font-size: 13px;
+    color: #5c626b;
 }
 
 .metrics strong {
     display: block;
-    font-size: 36px;
-    letter-spacing: -1px;
-    margin: 8px 0
-}
-
-.metrics .date-value {
-    font-size: 26px;
-    line-height: 54px
-}
-
-.metrics small {
-    font-size: 11px;
-    color: #8c8c8c
+    font-size: 24px;
+    letter-spacing: -.4px;
+    margin: 4px 0;
 }
 
 .columns {
     display: grid;
-    grid-template-columns: 1.6fr 1fr;
-    gap: 22px
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 16px;
+}
+
+.columns h2 {
+    font-size: 18px;
+}
+
+.overview-health {
+    --health-divider: #dedfe2;
+    overflow-wrap: anywhere;
+}
+
+:root[data-theme="dark"] .overview-health {
+    --health-divider: #434343;
+}
+
+.overview-health-heading,
+.overview-health-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+}
+
+.overview-health-heading {
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+
+.overview-health-heading h2,
+.overview-health-row p {
+    margin: 0;
+}
+
+.overview-health-row {
+    padding-block: 14px;
+}
+
+.overview-health-row + .overview-health-row,
+.overview-health-actions {
+    border-top: 1px solid var(--health-divider);
+}
+
+.overview-health-status {
+    font-size: 13px;
+    font-weight: 650;
+}
+
+.overview-health-status::before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-inline-end: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: 1px;
+}
+
+.overview-health-row small {
+    display: block;
+    margin-top: 3px;
+}
+
+.overview-health-row .overview-issue-message {
+    margin: 8px 0;
+}
+
+.overview-health-actions {
+    padding-top: 12px;
+}
+
+.overview-health-actions button {
+    padding-inline: 10px;
+    font-size: 12px;
 }
 
 .card {
@@ -444,11 +543,6 @@ h3 {
     font-size: 11px;
     margin: 4px 0 0;
     font-weight: 400
-}
-
-.columns .card>button {
-    margin: 6px 6px 6px 0;
-    font-size: 12px
 }
 
 .tip {
@@ -664,13 +758,13 @@ footer {
         width: 195px
     }
 
+    .desktop-sidebar .brand span {
+        letter-spacing: 1px;
+    }
+
     main {
         margin-left: 195px;
         width: calc(100% - 195px)
-    }
-
-    .columns {
-        grid-template-columns: 1fr
     }
 
     .profile-bar {
@@ -724,11 +818,6 @@ footer {
         margin: 0
     }
 
-    .nav-item span {
-        font-size: 14px;
-        width: auto
-    }
-
     .app-shell main {
         margin: 0;
         width: 100%;
@@ -744,11 +833,7 @@ footer {
     }
 
     .metrics strong {
-        font-size: 28px
-    }
-
-    .metrics .date-value {
-        font-size: 17px
+        font-size: 17px;
     }
 
     .page-heading {
@@ -1071,7 +1156,7 @@ button:focus-visible {
     display: none;
 }
 
-.profile-connection {
+.status-indicator {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -1080,7 +1165,7 @@ button:focus-visible {
     white-space: nowrap;
 }
 
-.profile-connection::before {
+.status-indicator::before {
     content: "";
     width: 6px;
     height: 6px;
@@ -1296,12 +1381,6 @@ button:focus-visible {
 .restore-heading:focus-visible {
     outline: 3px solid #a7a7a7;
     outline-offset: 3px;
-}
-
-:root[data-theme] .schedule-status {
-    color: var(--status-color);
-    background: var(--status-bg);
-    border: 1px solid var(--status-border);
 }
 
 .schedule-card input:disabled,
@@ -1773,11 +1852,6 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
         gap: 15px;
     }
 
-    .mobile-sidebar .nav-item span {
-        font-size: 20px;
-        width: 22px;
-    }
-
     .mobile-sidebar .sidebar-bottom {
         display: block;
     }
@@ -1859,33 +1933,15 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 
 }
 
-@media (max-width: 480px) {
-    .metrics {
+@media (max-width: 900px) {
+    .columns {
         grid-template-columns: minmax(0, 1fr);
     }
+}
 
-    .metrics :is(article, .snapshot-metric) {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: center;
-        gap: 4px 12px;
-        padding: 16px;
-    }
-
-    .metrics strong {
-        grid-column: 2;
-        grid-row: 1 / span 2;
-        margin: 0;
-        font-size: 28px;
-    }
-
-    .metrics small {
-        grid-column: 1;
-    }
-
-    .metrics .date-value {
-        font-size: 20px;
-        line-height: normal;
+@media (max-width: 420px) {
+    .metrics {
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 
@@ -2165,16 +2221,17 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 
 .snapshot-workspace[hidden] { display: none; }
-.background-search { align-self: flex-start; margin-inline: 10px; text-align: start; }
 
-.snapshot-tabs {
+.workspace-tabs {
     display: flex;
     flex-wrap: wrap;
     flex-shrink: 0;
     gap: 4px 12px;
 }
 
-:root .snapshot-tabs button[role="tab"] {
+.backup-tabs { margin-bottom: 8px; }
+
+:root .workspace-tabs button[role="tab"] {
     background: transparent;
     color: inherit;
     border: 0;
@@ -2185,12 +2242,12 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     font-weight: 500;
 }
 
-:root .snapshot-tabs button[role="tab"][aria-selected="true"] {
+:root .workspace-tabs button[role="tab"][aria-selected="true"] {
     border-bottom-color: var(--primary-blue);
     font-weight: 700;
 }
 
-.snapshot-tabs [role="tab"][aria-disabled="true"] {
+.workspace-tabs [role="tab"][aria-disabled="true"] {
     opacity: .55;
     cursor: default;
 }

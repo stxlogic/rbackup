@@ -53,8 +53,7 @@ async fn scheduler_action(
                         .map_err(|e| e.to_string());
                 }
                 "last_run" => {
-                    return serde_json::to_value(scheduler::read_state(&profile_id)?)
-                        .map_err(|e| e.to_string());
+                    return scheduler::run_summary(&profile_id);
                 }
                 "cancel" => scheduler::cancel(&profile_id)?,
                 "remove" => scheduler::remove(&profile_id)?,

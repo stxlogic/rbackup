@@ -75,6 +75,8 @@ struct Job {
 pub struct RunState {
     pub state: String,
     pub started: u64,
+    #[serde(default)]
+    pub last_success: Option<u64>,
     pub finished: Option<u64>,
     pub code: Option<i32>,
     pub message: String,
@@ -387,7 +389,7 @@ fn resolve_restic() -> Result<PathBuf, String> {
         .ok_or("Cannot find an executable restic on PATH.".into())
 }
 fn app_executable() -> Result<PathBuf, String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", any(not(debug_assertions), test)))]
     let path = std::env::var_os("APPIMAGE")
         .map(PathBuf::from)
         .map(Ok)
@@ -395,6 +397,16 @@ fn app_executable() -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "linux"))]
     let path = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(all(target_os = "linux", debug_assertions, not(test)))]
+    let path = {
+        let installed = PathBuf::from("/usr/bin/rbackup");
+        if !executable(&installed) {
+            return Err(
+                "Install rbackup before enabling a schedule from a development build.".into(),
+            );
+        }
+        installed
+    };
     if !executable(&path) {
         return Err("The app executable must be an existing absolute executable path.".into());
     }
@@ -421,8 +433,10 @@ fn units(id: &str, schedule: &Schedule, executable: &Path) -> Result<(String, St
     let executable = executable
         .to_str()
         .ok_or("Executable path is not valid UTF-8.")?;
+    // Run independently of rbackup so even an EXEC failure reaches the desktop.
+    let notify = r#"ExecStopPost=-:/bin/sh -c 'if [ "$SERVICE_RESULT" != success ] && [ "$EXIT_STATUS" != 130 ]; then /usr/bin/notify-send -a rbackup -u critical "Scheduled backup needs attention" "Backup or maintenance failed or was incomplete. Open rbackup Logs for details."; fi'"#;
     let service = format!(
-        "[Unit]\nDescription=Restic scheduled backup ({id})\n\n[Service]\nType=oneshot\nExecStart={} --scheduled-backup {}\nTimeoutStartSec=infinity\nTimeoutStopSec=15s\nKillMode=mixed\nKillSignal=SIGINT\nUMask=0077\nStandardOutput=journal\nStandardError=journal\n",
+        "[Unit]\nDescription=Restic scheduled backup ({id})\n\n[Service]\nType=oneshot\nExecStart={} --scheduled-backup {}\n{notify}\nTimeoutStartSec=infinity\nTimeoutStopSec=15s\nKillMode=mixed\nKillSignal=SIGINT\nUMask=0077\nStandardOutput=journal\nStandardError=journal\n",
         quote(executable)?,
         quote(id)?
     );
@@ -617,6 +631,88 @@ pub fn cancel(id: &str) -> Result<(), String> {
     systemctl(&["stop", &format!("{}.service", stem(id))]).map(|_| ())
 }
 
+/// Read the latest result and check for failures before the runner could write one.
+pub fn run_summary(id: &str) -> Result<serde_json::Value, String> {
+    let mut last_run = read_state(id)?;
+    let enabled = read_job(id)?.is_some_and(|job| job.schedule.enabled);
+    let mut service_error = String::new();
+    #[cfg(target_os = "linux")]
+    if enabled {
+        let service = format!("{}.service", stem(id));
+        (_, service_error) = service_state(&service, true, &mut last_run);
+        // Older runs stored a generic result. Recover details only from that attempt's journal.
+        if let Some(run) = last_run.as_mut()
+            && run.state == "incomplete"
+            && run.message.starts_with(INCOMPLETE_BACKUP)
+            && let Some(finished) = run.finished
+            && let Ok(output) = tool(
+                "journalctl",
+                &[
+                    "--user", "--unit", &service, "--no-pager", "--output=cat",
+                    "--since", &format!("@{}", run.started),
+                    "--until", &format!("@{}", finished.saturating_add(1)),
+                    "--grep", r#""message_type"\s*:\s*"error""#,
+                    "--lines=101",
+                ],
+            )
+            && let Some(message) = skipped_paths(&output, output.lines().count() >= 101)
+        {
+            run.message = message;
+        }
+    }
+    Ok(serde_json::json!({"enabled": enabled, "lastRun": last_run, "serviceError": service_error}))
+}
+
+#[cfg(target_os = "linux")]
+fn service_state(
+    service: &str,
+    available: bool,
+    last_run: &mut Option<RunState>,
+) -> (bool, String) {
+    let state = if available {
+        systemctl(&["show", service, "--property=ActiveState", "--value"]).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let active = matches!(state.as_str(), "active" | "activating" | "deactivating");
+    if matches!(state.as_str(), "inactive" | "failed")
+        && let Some(run) = last_run
+        && matches!(run.state.as_str(), "running" | "waiting")
+    {
+        run.state = "failed".into();
+        run.message =
+            "The scheduled service stopped before recording a result. Check the journal.".into();
+    }
+    let service_error = if state == "failed" {
+        let exit_status = systemctl(&["show", service, "--property=ExecMainStatus", "--value"])
+            .unwrap_or_default();
+        let code = exit_status.parse::<i32>().ok();
+        let attempt = systemctl(&[
+            "show",
+            service,
+            "--property=ExecMainStartTimestamp",
+            "--value",
+        ])
+        .unwrap_or_default();
+        if last_run.as_ref().is_some_and(|run| {
+            run.code == code && !matches!(run.state.as_str(), "waiting" | "running")
+        }) {
+            String::new()
+        } else if code == Some(203) {
+            format!(
+                "Scheduled backup failed to start (systemd 203/EXEC). No snapshot was created. Check the rbackup executable path. {attempt}"
+            )
+        } else {
+            format!(
+                "The scheduled service failed to start or finish (systemd exit {exit_status}). {attempt} Review the journal. If the app executable moved, save the schedule again."
+            )
+        }
+    } else {
+        String::new()
+    };
+    (active, service_error)
+}
+
 /// Read systemd's actual timer/service state and bounded recent journal output.
 #[cfg(target_os = "linux")]
 pub fn status(id: &str) -> Result<Status, String> {
@@ -625,37 +721,7 @@ pub fn status(id: &str) -> Result<Status, String> {
     let availability = available();
     let service = format!("{}.service", stem(id));
     let mut last_run = read_state(id)?;
-    let state = if availability.is_ok() {
-        systemctl(&["show", &service, "--property=ActiveState", "--value"]).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let active = matches!(state.as_str(), "active" | "activating" | "deactivating");
-    if !active
-        && availability.is_ok()
-        && let Some(run) = &mut last_run
-        && matches!(run.state.as_str(), "running" | "waiting")
-    {
-        run.state = "failed".into();
-        run.message =
-            "The scheduled service stopped before recording a result. Check the journal.".into();
-    }
-    let service_error = if state == "failed" {
-        let exit_status = systemctl(&["show", &service, "--property=ExecMainStatus", "--value"])
-            .unwrap_or_default();
-        let code = exit_status.parse::<i32>().ok();
-        if last_run.as_ref().is_some_and(|run| {
-            run.code == code && !matches!(run.state.as_str(), "waiting" | "running")
-        }) {
-            String::new()
-        } else {
-            format!(
-                "The scheduled service failed to start or finish (systemd exit {exit_status}). Review the journal. If the app executable moved, save the schedule again."
-            )
-        }
-    } else {
-        String::new()
-    };
+    let (active, service_error) = service_state(&service, availability.is_ok(), &mut last_run);
     let next_run = if job.as_ref().is_some_and(|j| j.schedule.enabled) && availability.is_ok() {
         systemctl(&[
             "show",
@@ -734,6 +800,71 @@ pub fn run(id: &str) -> i32 {
         }
     }
 }
+
+const INCOMPLETE_BACKUP: &str = "Backup continued with unreadable files skipped. Review the scheduled-run output for the errors.";
+
+fn skipped_paths(output: &str, truncated: bool) -> Option<String> {
+    let mut paths = std::collections::HashSet::new();
+    let mut example = None;
+    for line in output.lines() {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if event["message_type"] != "error" {
+            continue;
+        }
+        let Some(path) = event["item"].as_str().filter(|path| !path.is_empty()) else {
+            continue;
+        };
+        if example.is_none() {
+            let path: String = path.chars().take(400).collect();
+            let reason = event["error"]["message"].as_str().unwrap_or("").trim();
+            let reason: String = reason.chars().take(240).collect();
+            example = Some(if reason.is_empty() {
+                path
+            } else if reason.contains(&path) {
+                reason
+            } else {
+                format!("{path} — {reason}")
+            });
+        }
+        paths.insert(path.to_owned());
+    }
+    let example = example?;
+    Some(match paths.len() {
+        1 if !truncated => format!("1 path skipped: {example}"),
+        count => {
+            if truncated {
+                format!("At least {count} paths skipped, including {example}")
+            } else {
+                format!("{count} paths skipped, including {example}")
+            }
+        }
+    })
+}
+
+fn restic_diagnostic(stderr: &str) -> Option<String> {
+    stderr.lines().map(str::trim).find_map(|line| {
+        let entry;
+        let message = if line.starts_with('{') {
+            entry = serde_json::from_str::<serde_json::Value>(line).ok()?;
+            if !matches!(
+                entry["message_type"].as_str(),
+                Some("error" | "exit_error" | "warning")
+            ) {
+                return None;
+            }
+            entry["error"]["message"]
+                .as_str()
+                .or_else(|| entry["message"].as_str())?
+                .trim()
+        } else {
+            line
+        };
+        (!message.is_empty()).then(|| message.chars().take(400).collect())
+    })
+}
+
 fn run_job(id: &str) -> Result<i32, String> {
     validate_id(id)?;
     #[cfg(unix)]
@@ -748,12 +879,20 @@ fn run_job(id: &str) -> Result<i32, String> {
     let mut state = RunState {
         state: "waiting".into(),
         started: now(),
+        last_success: read_state(id).ok().flatten().and_then(|previous| {
+            if previous.state == "success" {
+                previous.finished
+            } else {
+                previous.last_success
+            }
+        }),
         finished: None,
         code: None,
         message: "Waiting for other app operations to finish.".into(),
     };
     write_json(&state_file, &state)?;
     let mut current_operation = String::new();
+    let mut diagnostic = None;
     let result = (|| {
         #[cfg(target_os = "macos")]
         macos::clear_output(id)?;
@@ -792,12 +931,22 @@ fn run_job(id: &str) -> Result<i32, String> {
                     write_json(&state_file, &state)?;
                     println!("{}", state.message);
                 }
-                restic::run_command(
+                let output = restic::run_command(
                     request,
                     args,
                     &restic::SIGNAL_CANCELLED,
                     &current.restic_path,
-                )
+                )?;
+                if output.code != 0 && request.operation != "stats" {
+                    diagnostic = if output.code == 3 && request.operation == "backup" {
+                        skipped_paths(&output.stderr, false)
+                            .or_else(|| skipped_paths(&output.stdout, false))
+                            .or_else(|| restic_diagnostic(&output.stderr))
+                    } else {
+                        restic_diagnostic(&output.stderr)
+                    };
+                }
+                Ok(output)
             },
         )?;
         #[cfg(unix)]
@@ -822,6 +971,9 @@ fn run_job(id: &str) -> Result<i32, String> {
     } else {
         result.as_ref().copied().unwrap_or(1)
     };
+    if code == 0 {
+        state.last_success = state.finished;
+    }
     state.code = Some(code);
     state.state = match code {
         0 => "success",
@@ -843,13 +995,23 @@ fn run_job(id: &str) -> Result<i32, String> {
             0 if current_operation == "prune" => "Backup and automatic maintenance completed.",
             0 => "Backup completed.",
             3 if current_operation == "backup" => {
-                "Backup continued with unreadable files skipped. Review the scheduled-run output for the errors."
+                "Some paths could not be backed up; restic did not identify them in its error records."
             }
             130 => "Backup cancelled; completed changes are not undone.",
             _ => "Backup failed. Review the scheduled-run output.",
         }
         .into(),
     };
+    if !matches!(code, 0 | 130)
+        && let Some(diagnostic) = diagnostic
+    {
+        if state.state == "incomplete" {
+            state.message = diagnostic;
+        } else {
+            state.message.push(' ');
+            state.message.push_str(&diagnostic);
+        }
+    }
     if state.message.len() > 2000 {
         state.message = state.message.chars().take(1000).collect();
     }
@@ -861,6 +1023,39 @@ fn run_job(id: &str) -> Result<i32, String> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_backup_names_skipped_paths_without_counting_duplicates() {
+        let file = r#"{"message_type":"error","item":"/home/me/report.txt","error":{"message":"permission denied"}}"#;
+        assert_eq!(
+            skipped_paths(&format!("{file}\n{file}"), false).as_deref(),
+            Some("1 path skipped: /home/me/report.txt — permission denied")
+        );
+        let another = file.replace("report.txt", "notes.txt");
+        assert_eq!(
+            skipped_paths(&format!("{file}\n{another}"), false).as_deref(),
+            Some("2 paths skipped, including /home/me/report.txt — permission denied")
+        );
+        assert_eq!(skipped_paths(r#"{"message_type":"exit_error"}"#, false), None);
+    }
+
+    #[test]
+    fn scheduled_diagnostic_uses_one_restic_error_message() {
+        let stderr = concat!(
+            r#"{"message_type":"status","message":"progress"}"#,
+            "\n",
+            r#"{"message_type":"error","error":{"message":"permission denied"}}"#,
+            "\n",
+            "Fatal: read failed"
+        );
+        assert_eq!(restic_diagnostic(stderr).as_deref(), Some("permission denied"));
+        assert_eq!(
+            restic_diagnostic("\nFatal: read failed").as_deref(),
+            Some("Fatal: read failed")
+        );
+        assert_eq!(restic_diagnostic("  "), None);
+    }
+
     #[test]
     fn scheduled_backups_use_verified_passwordless_mode() {
         let sources = std::env::temp_dir().to_str().unwrap().to_owned();
@@ -1031,6 +1226,7 @@ mod tests {
                 &RunState {
                     state: "success".into(),
                     started: now(),
+                    last_success: None,
                     finished: Some(now()),
                     code: Some(0),
                     message: "Previous success".into(),
@@ -1039,7 +1235,16 @@ mod tests {
             .unwrap();
             fs::write(home.join("service-failure"), "").unwrap();
             assert!(status(&profile.id).unwrap().service_error.contains("203"));
+            let summary = run_summary(&profile.id).unwrap();
+            assert!(
+                summary["serviceError"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No snapshot")
+            );
+            assert_eq!(summary["lastRun"]["state"], "success");
             fs::remove_file(home.join("service-failure")).unwrap();
+            assert_eq!(run_summary(&profile.id).unwrap()["serviceError"], "");
             // Invalid profile edits stop the timer before saving the disabled configuration.
             edited.sources.clear();
             assert!(sync(edited).is_err());

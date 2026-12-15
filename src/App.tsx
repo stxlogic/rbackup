@@ -4,7 +4,7 @@ import { getTauriVersion } from "@tauri-apps/api/app";
 import "./App.css";
 import { loadProfiles, type Profile } from "./profiles";
 import { isMissingRepository, pendingPasswordFile } from "./repositoryConnection";
-import HealthStatus, { CheckMenu, type HealthCheck } from "./HealthStatus";
+import { CheckMenu, type HealthCheck } from "./HealthStatus";
 import SnapshotSearch from "./SnapshotSearch";
 import SnapshotBrowser, { type Entry, type SearchResult, type Snapshot } from "./SnapshotBrowser";
 import SchedulePanel from "./SchedulePanel";
@@ -13,7 +13,7 @@ import RcloneSetup from "./RcloneSetup";
 import RepositoryDialog from "./RepositoryDialog";
 import SftpSetup from "./SftpSetup";
 import S3Setup from "./S3Setup";
-import { schedulerAction, type ScheduledRun } from "./scheduler";
+import { lastSuccess, scheduledFailure, schedulerAction, type RunSummary } from "./scheduler";
 
 type MountedSnapshot = { snapshot: string; path: string; repository: string };
 type Result = { stdout: string; stderr: string; code: number; interruptedMaintenance?: string; repositoryId?: string };
@@ -35,6 +35,13 @@ type RepositoryHealth = {
     repository: HealthCheck | null;
     attempt: HealthCheck | null;
     stats?: { time: number; total_size: number; total_file_count: number } | null;
+};
+
+const repositoryCheckLabels: Record<HealthCheck["status"], string> = {
+    structureVerified: "Repository structure check passed",
+    dataVerified: "Full repository data check passed",
+    issuesFound: "Repository integrity issues found",
+    checkIncomplete: "Repository check incomplete",
 };
 
 const repositoryTypes = {
@@ -68,6 +75,11 @@ function load(): Profile[] {
 const lines = (s: string) => s.split("\n").map(s => s.trim()).filter(Boolean);
 /** Format a byte count using B, KB, MB, or GB with powers of 1024. */
 const size = (n = 0) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
+
+const backupViews = [
+    ["backup", "Backup"],
+    ["schedule", "Backup Schedule"],
+] as const;
 
 const snapshotViews = [
     ["history", "Snapshots"],
@@ -131,11 +143,21 @@ function App() {
     const health = repositoryId && savedHealth?.id === repositoryId ? savedHealth.value : undefined;
     const [password, setPassword] = useState("");
     const [tab, setTab] = useState(profile.repository ? "Overview" : "Repository");
+    const [backupView, setBackupView] = useState<typeof backupViews[number][0]>("backup");
     const mobileMenu = useRef<HTMLDialogElement>(null);
     const pageHeading = useRef<HTMLHeadingElement>(null);
     const repositorySettings = useRef<HTMLElement>(null);
     const repositoryName = useRef<HTMLInputElement>(null);
     const mainContent = useRef<HTMLDivElement>(null);
+    const [compactSidebar, setCompactSidebar] = useState(() => {
+        try { return localStorage.getItem("restic-compact-sidebar") === "true"; }
+        catch { return false; }
+    });
+    function toggleSidebar() {
+        setCompactSidebar(!compactSidebar);
+        try { localStorage.setItem("restic-compact-sidebar", String(!compactSidebar)); }
+        catch { /* The toolbar still works for this session. */ }
+    }
     const [menuOpen, setMenuOpen] = useState(false);
     useEffect(() => {
         const phone = window.matchMedia("(max-width: 720px)");
@@ -451,29 +473,44 @@ function App() {
             setCancelError(error instanceof Error ? error.message : String(error));
         }
     }
+    const [scheduleSummary, setScheduleSummary] = useState<{ key: string; value: RunSummary | null }>();
+    const overviewVisible = tab === "Overview";
+    const summary = scheduleSummary?.key === repositoryKey ? scheduleSummary.value : undefined;
+    const scheduleIssue = summary?.enabled ? scheduledFailure(summary, false) : "";
+    const repositoryCheck = health?.repository ?? health?.attempt;
+    const incompleteAttempt = health?.repository && health.attempt?.status === "checkIncomplete" ? health.attempt : null;
+    const repositoryIssue = repositoryCheck?.status === "issuesFound" || repositoryCheck?.status === "checkIncomplete" || !!incompleteAttempt;
+    const issueCount = Number(Boolean(scheduleIssue)) + Number(repositoryIssue);
+    const latestSnapshot = connected ? snapshots[0] : undefined;
+
     const refreshedScheduledRuns = useRef(new Map<string, string>());
     const scheduleRefresh = useRef({
         repositoryKey: "",
+        overviewVisible: false,
         idle: false,
         probe: () => invokeRestic("probe"),
     });
     scheduleRefresh.current = {
         repositoryKey,
+        overviewVisible,
         idle: connected && !busy && !listing && !mountBusy,
         probe: () => invokeRestic("probe"),
     };
     useEffect(() => {
-        if (!desktop || !connected) return;
+        if (!desktop) return;
         let disposed = false;
         let polling = false;
         const isCurrent = () => !disposed && scheduleRefresh.current.repositoryKey === repositoryKey;
         const canRefresh = () => isCurrent() && scheduleRefresh.current.idle && !searchActive.current && !connectionPending.current;
 
         async function poll() {
-            if (polling || !canRefresh()) return;
+            if (polling || (!scheduleRefresh.current.overviewVisible && !canRefresh())) return;
             polling = true;
             try {
-                const run = await schedulerAction<ScheduledRun | null>("last_run", profile.id);
+                const summary = await schedulerAction<RunSummary | null>("last_run", profile.id);
+                if (!isCurrent()) return;
+                setScheduleSummary({ key: repositoryKey, value: summary });
+                const run = summary?.lastRun;
                 if (!run || run.finished === null || !canRefresh()) return;
                 const completion = JSON.stringify([run.started, run.finished, run.state]);
                 if (refreshedScheduledRuns.current.get(repositoryKey) === completion) return;
@@ -741,24 +778,61 @@ function App() {
         scope: "repository" as const, disabled: searching,
         onCheck: (readData: boolean) => void run("check", { readData }),
     };
-    const sidebarContents = <>
-        <div className="brand"><img className="brand-mark" src="/rbackup.svg" alt="" width="40" height="40" /><div>rbackup<span>Backup Manager for Restic</span></div></div>
-        <div className="nav-label">WORKSPACE</div>
-        <nav aria-label="Main navigation">{["Overview", "Repository", "Backup", "Maintenance", "Snapshots", "Logs"].map((name, i) => <button key={name} className={tab === name ? "nav-item active" : "nav-item"} disabled={browseNavigationLocked} onClick={() => navigate(name)} aria-current={tab === name ? "page" : undefined}><span aria-hidden="true">{["◫", "▣", "↑", "⚙", "◷", "≡"][i]}</span>{name}</button>)}</nav>
-        {searching && (tab !== "Snapshots" || snapshotView !== "find") && <button type="button" className="text-button background-search"
-            onClick={() => { setTab("Snapshots"); setSnapshotView("find"); focusPage(); }}>Search running · View results</button>}
-        <div className="sidebar-bottom">
-            <div>Restic {resticVersion}</div>
-            <div>Tauri {tauriVersion}</div>
-        </div>
-    </>;
-    return <div className="app-shell">
-        <aside className="sidebar desktop-sidebar">{sidebarContents}</aside>
+    const toggleLabel = compactSidebar ? "Expand sidebar" : "Collapse sidebar";
+    const sidebarContents = (mobile = false) => {
+        const compact = !mobile && compactSidebar;
+        return <>
+            <div className="brand">
+                <img className="brand-mark" src="/rbackup.svg" alt={compact ? "rbackup" : ""} width="40" height="40" />
+                {!compact && <div>rbackup<span>Backup Manager for Restic</span></div>}
+            </div>
+            <div className="nav-label">
+                {!compact && "WORKSPACE"}
+                {!mobile && <button type="button" className="nav-item sidebar-toggle" onClick={toggleSidebar}
+                    title={toggleLabel} aria-label={toggleLabel} aria-expanded={!compact} aria-controls="desktop-navigation">
+                    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+                        <rect x="2" y="4" width="20" height="16" rx="3" />
+                        <path d={compact ? "M9 4v16m5-11 3 3-3 3" : "M9 4v16m8-11-3 3 3 3"} />
+                    </svg>
+                </button>}
+            </div>
+            <nav id={mobile ? undefined : "desktop-navigation"} aria-label="Main navigation">
+                {[
+                    ["Overview", "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"],
+                    ["Repository", "M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0"],
+                    ["Backup", "M12 16V3m-5 5 5-5 5 5 M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"],
+                    ["Maintenance", "M21 7a6 6 0 0 1-8 7l-6.5 6.5a2.1 2.1 0 0 1-3-3L10 11a6 6 0 0 1 7-8l-4 4 4 4z"],
+                    ["Snapshots", "M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2"],
+                    ["Logs", "M5 3h14v18H5z M9 8h6m-6 4h6m-6 4h4"],
+                ].map(([name, path]) => <button key={name} className={tab === name ? "nav-item active" : "nav-item"}
+                    aria-label={name} title={compact ? name : undefined} disabled={browseNavigationLocked}
+                    onClick={() => navigate(name)} aria-current={tab === name ? "page" : undefined}>
+                    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                        <path d={path} />
+                    </svg>
+                    {!compact && name}
+                </button>)}
+            </nav>
+            {searching && (tab !== "Snapshots" || snapshotView !== "find") && <button type="button"
+                className="nav-item" title="Search running · View results" aria-label="Search running · View results"
+                onClick={() => { setTab("Snapshots"); setSnapshotView("find"); focusPage(); }}>
+                {compact ? <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
+                </svg> : "Search running · View results"}
+            </button>}
+            {!compact && <div className="sidebar-bottom">
+                <div>Restic {resticVersion}</div>
+                <div>Tauri {tauriVersion}</div>
+            </div>}
+        </>;
+    };
+    return <div className={compactSidebar ? "app-shell compact-sidebar" : "app-shell"}>
+        <aside className="sidebar desktop-sidebar">{sidebarContents()}</aside>
         <dialog ref={mobileMenu} id="mobile-navigation" className="mobile-menu" aria-label="Main navigation"
             onClose={() => setMenuOpen(false)} onClick={event => { if (event.target === event.currentTarget) mobileMenu.current?.close(); }}>
             <aside className="sidebar mobile-sidebar">
                 <div className="mobile-menu-heading"><span>Navigation</span><button aria-label="Close navigation" onClick={() => mobileMenu.current?.close()}>✕</button></div>
-                {sidebarContents}
+                {sidebarContents(true)}
             </aside>
         </dialog>
         <main>
@@ -777,7 +851,7 @@ function App() {
                         </select>
                         <button className="primary" type="button" disabled={!!busy || listing || searching || mountBusy} onClick={addProfile}>+ New repository</button>
                     </div>
-                    <span role="status" className={`profile-connection result-${busy === "repository connection" ? "progress" : connected ? "success" : "warning"}`}>
+                    <span role="status" className={`profile-connection status-indicator result-${busy === "repository connection" ? "progress" : connected ? "success" : "warning"}`}>
                         {busy === "repository connection" ? "Connecting…" : connected ? "Repository Connected" : "Not connected"}
                     </span>
                     <button className="theme-switch" type="button" role="switch" aria-label="Dark theme" aria-checked={darkTheme}
@@ -824,19 +898,44 @@ function App() {
                 <p>Pruning permanently removes unused data from the repository.</p>
                 <label>Type PRUNE to confirm<input value={pruneConfirmation} onChange={event => setPruneConfirmation(event.target.value)} autoComplete="off" /></label>
             </RepositoryDialog>
+            {tab === "Backup" && <div className="workspace-tabs backup-tabs" role="tablist" aria-label="Backup views">
+                {backupViews.map(([view, label], index) => <button key={view} type="button" role="tab"
+                    id={`backup-tab-${view}`} aria-controls={`backup-panel-${view}`} aria-selected={backupView === view}
+                    tabIndex={backupView === view ? 0 : -1} aria-disabled={!!busy && backupView !== view || undefined}
+                    onClick={() => { if (!busy) setBackupView(view); }}
+                    onKeyDown={event => {
+                        const next = ({ ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1 } as Record<string, number>)[event.key];
+                        if (next === undefined) return;
+                        event.preventDefault();
+                        if (busy) return;
+                        const [nextView] = backupViews[next];
+                        setBackupView(nextView);
+                        document.getElementById(`backup-tab-${nextView}`)?.focus();
+                    }}>{label}</button>)}
+            </div>}
             <fieldset hidden={tab === "Snapshots"} disabled={!!busy || listing || mountBusy || (searching && tab === "Repository")} className="workspace">
                 {tab === "Overview" && <>
-                    <div className="metrics"><button type="button" className="snapshot-metric overview-card" data-tone="blue" onClick={() => navigate("Snapshots")}><span>AVAILABLE SNAPSHOTS</span><strong>{connected ? snapshots.length : "—"}</strong><small>{connected ? "In this repository" : "Connect to load snapshots"}</small></button><article className="overview-card" data-tone="green"><span>LATEST BACKUP</span><strong className="date-value">{snapshots.length ? new Date([...snapshots].sort((a, b) => b.time.localeCompare(a.time))[0].time).toLocaleDateString() : "—"}</strong><small>{snapshots.length ? "Most recent snapshot" : "No snapshot loaded"}</small></article>
+                    <div className="metrics">
+                        <button type="button" className="snapshot-metric overview-card" data-tone="blue" onClick={() => navigate("Snapshots")}>
+                            <span>Available snapshots</span>
+                            <strong>{connected ? snapshots.length : "—"}</strong>
+                            <small>{connected ? "In this repository" : "Connect to load snapshots"}</small>
+                        </button>
+                        <article className="overview-card" data-tone="green">
+                            <span>Latest backup</span>
+                            <strong>{latestSnapshot ? <time dateTime={latestSnapshot.time}>{new Date(latestSnapshot.time).toLocaleDateString(undefined, { dateStyle: "medium" })}</time> : "—"}</strong>
+                            <small>{latestSnapshot ? "Most recent snapshot" : "No snapshot loaded"}</small>
+                        </article>
                         <article className="overview-card" data-tone="gold">
-                            <span>RESTORE SIZE</span>
+                            <span>Restore size</span>
                             <strong>{stats ? size(stats.total_size) : "—"}</strong>
-                            <small>{stats ? `${stats.total_file_count.toLocaleString()} files (all snapshots)` : "Load statistics below"}</small>
+                            <small>{stats ? `${stats.total_file_count.toLocaleString()} files across all snapshots` : "Load statistics below"}</small>
                             {stats && <small>Last measured <time dateTime={new Date(stats.time * 1000).toISOString()}>{new Date(stats.time * 1000).toLocaleString()}</time></small>}
                         </article>
                     </div>
                     <div className="columns">
-                        <section className="card">
-                            <div className="card-heading"><h2>Your backup workflow</h2></div>
+                        <section className="card" aria-labelledby="overview-workflow">
+                            <h2 id="overview-workflow">Your backup workflow</h2>
                             {[
                                 ["Repository", "Connect a repository", "Set your storage location and unlock credentials.", "M4 5h16v14H4z M4 10h16 M8 15h2"],
                                 ["Backup", "Create a snapshot", "Back up files with tags and exclusion patterns.", "M12 16V4m-5 5 5-5 5 5 M5 16v4h14v-4"],
@@ -853,13 +952,34 @@ function App() {
                                 </button>
                             ))}
                         </section>
-                        <section className="card"><h2>Repository health</h2>
-                            <HealthStatus check={health?.repository ?? health?.attempt} />
-                            {health?.repository && health.attempt?.status === "checkIncomplete" && <p className="result-warning">Latest check incomplete · {new Date(health.attempt.time * 1000).toLocaleString()}</p>}
-                            <button type="button" disabled={repositoryChecks.disabled} onClick={() => repositoryChecks.onCheck(false)}>Check structure</button>
-                            <button type="button" disabled={repositoryChecks.disabled} onClick={() => repositoryChecks.onCheck(true)}>Verify full data</button>
-                            <button disabled={searching} onClick={() => void run("stats")}>{stats ? "Refresh statistics" : "Load statistics"}</button>
-                            {actionFeedback("check", "stats")}<div className="tip">Keep your repository password somewhere safe. A backup is useful only if you can restore it.</div></section></div>
+                        <section className="card overview-health" aria-labelledby="overview-health">
+                            <div className="overview-health-heading">
+                                <h2 id="overview-health">Health</h2>
+                                {issueCount > 0 && <span className="overview-health-status result-warning">{issueCount} {issueCount === 1 ? "issue" : "issues"}</span>}
+                            </div>
+                            {scheduleIssue && <div className="overview-health-row">
+                                <strong>{summary?.serviceError.includes("203/EXEC") ? "Scheduled backup didn’t start" : summary?.lastRun?.state === "incomplete" && !summary.serviceError ? "Scheduled backup incomplete" : "Scheduled backup failed"}</strong>
+                                <small>Last successful scheduled run: {lastSuccess(summary?.lastRun)}</small>
+                                <p className="overview-issue-message">{scheduleIssue}</p>
+                                <button type="button" onClick={() => navigate("Logs")}>View logs</button>
+                            </div>}
+                            <div className="overview-health-row">
+                                {repositoryCheck ? <>
+                                    <span className={`overview-health-status ${repositoryCheck.status === "structureVerified" || repositoryCheck.status === "dataVerified" ? "result-success" : "result-warning"}`}>
+                                        {repositoryCheckLabels[repositoryCheck.status]}
+                                    </span>
+                                    <small>{new Date(repositoryCheck.time * 1000).toLocaleString()}</small>
+                                </> : <p>No repository integrity check recorded.</p>}
+                                {incompleteAttempt && <small className="result-warning">Latest check incomplete · {new Date(incompleteAttempt.time * 1000).toLocaleString()}</small>}
+                            </div>
+                            <div className="overview-health-actions">
+                                <button type="button" disabled={repositoryChecks.disabled} onClick={() => repositoryChecks.onCheck(false)}>Check structure</button>
+                                <button type="button" disabled={repositoryChecks.disabled} onClick={() => repositoryChecks.onCheck(true)}>Verify full data</button>
+                                <button type="button" disabled={searching} onClick={() => void run("stats")}>{stats ? "Refresh statistics" : "Load statistics"}</button>
+                            </div>
+                            {actionFeedback("check", "stats")}
+                        </section>
+                    </div>
                 </>}
                 {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2><p>Repository settings save automatically on this device.</p>{repositoryType === "sftp" && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} value={profile.name} onChange={e => update("name", e.target.value)} /></label>
                 <label className="repository-type">Repository type
@@ -883,7 +1003,9 @@ function App() {
                     {desktop && <button type="button" disabled={!locationMatchesType || !profile.repository.trim()}
                         title="Remove locks left by interrupted restic processes" onClick={() => void run("unlock", connectionCredentials(password))}>Remove stale locks</button>}
                     {profiles.length > 1 && <button className="danger" onClick={() => removeDialog.current?.showModal()}>Remove repository</button>}</div>{actionFeedback("repository", "unlock")}</section>}
-                {tab === "Backup" && <section className="card form-card"><h2>Create a backup</h2><label>Source paths · one absolute path per line<textarea rows={5} placeholder={"/home/you/Documents\n/home/you/Pictures"} value={profile.sources} onChange={e => update("sources", e.target.value)} /></label><div className="form-grid"><label>Exclude patterns · one per line<textarea rows={4} placeholder={"*.tmp\n**/node_modules"} value={profile.excludes} onChange={e => update("excludes", e.target.value)} /></label><label>Tags · one per line<textarea rows={4} placeholder={"documents\nmanual"} value={profile.tags} onChange={e => update("tags", e.target.value)} /></label></div><label className="checkbox"><input type="checkbox" role="switch" checked={dryRun} onChange={e => setDryRun(e.target.checked)} /> Dry run · preview without creating a snapshot</label><div className="actions"><button className="primary" disabled={searching} onClick={() => void run("backup", { dryRun })}>{dryRun ? "Preview backup" : "Back up now"} ↑</button></div>{actionFeedback("backup")}<p>Sources must exist on this computer. Snapshots reload automatically after a backup.</p></section>}
+                {tab === "Backup" && <div id="backup-panel-backup" role="tabpanel" aria-labelledby="backup-tab-backup" hidden={backupView !== "backup"}>
+                    <section className="card form-card"><h2>Create a backup</h2><label>Source paths · one absolute path per line<textarea rows={5} placeholder={"/home/you/Documents\n/home/you/Pictures"} value={profile.sources} onChange={e => update("sources", e.target.value)} /></label><div className="form-grid"><label>Exclude patterns · one per line<textarea rows={4} placeholder={"*.tmp\n**/node_modules"} value={profile.excludes} onChange={e => update("excludes", e.target.value)} /></label><label>Tags · one per line<textarea rows={4} placeholder={"documents\nmanual"} value={profile.tags} onChange={e => update("tags", e.target.value)} /></label></div><label className="checkbox"><input type="checkbox" role="switch" checked={dryRun} onChange={e => setDryRun(e.target.checked)} /> Dry run · preview without creating a snapshot</label><div className="actions"><button className="primary" disabled={searching} onClick={() => void run("backup", { dryRun })}>{dryRun ? "Preview backup" : "Back up now"} ↑</button></div>{actionFeedback("backup")}<p>Sources must exist on this computer. Snapshots reload automatically after a backup.</p></section>
+                </div>}
                 {tab === "Maintenance" && <><section className="card form-card"><h2>Automatic maintenance</h2>
                     <label className="checkbox"><input type="checkbox" role="switch" checked={!!profile.maintenance} onChange={e => update("maintenance", e.target.checked ? { ...policy, readData: false } : undefined)} />After each successful backup: check integrity, apply retention, then prune</label>
                     <p>Applies to manual and scheduled backups. Dry runs and unsuccessful backups skip maintenance. A failed step stops the remaining steps. Settings save automatically for this repository.</p>
@@ -895,6 +1017,13 @@ function App() {
                     </>}
                 </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><CheckMenu {...repositoryChecks} />{actionFeedback("check")}</section><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button disabled={searching} onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={searching || preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" disabled={searching} onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
             </fieldset>
+            {(tab === "Backup" || tab === "Logs") && <div
+                id={tab === "Backup" ? "backup-panel-schedule" : undefined}
+                role={tab === "Backup" ? "tabpanel" : undefined}
+                aria-labelledby={tab === "Backup" ? "backup-tab-schedule" : undefined}
+                hidden={tab === "Backup" && backupView !== "schedule"}>
+                <SchedulePanel key={profile.id} profile={profile} busy={!!busy} beforeSave={flushScheduleProfiles} showLogs={tab === "Logs"} openLogs={() => navigate("Logs")} />
+            </div>}
             {tab === "Logs" && <>
                 <section className="card output-card"><h2>Operation output</h2>
                     <OperationOutput output={output} empty="Command output will appear here when an operation finishes." />
@@ -903,9 +1032,8 @@ function App() {
                     {activity.map((a, i) => <div className="activity" key={i}><span>{a.time} · {a.operation}</span><span className={`result-${a.tone}`}>{a.result}</span></div>)}
                 </section>}
             </>}
-            {(tab === "Backup" || tab === "Logs") && <SchedulePanel key={profile.id} profile={profile} busy={!!busy} beforeSave={flushScheduleProfiles} showLogs={tab === "Logs"} openLogs={() => navigate("Logs")} />}
             <section className="snapshot-workspace" hidden={tab !== "Snapshots"}>
-                <div className="snapshot-tabs" role="tablist" aria-label="Snapshot views">
+                <div className="workspace-tabs" role="tablist" aria-label="Snapshot views">
                     {snapshotViews.map(([view, label], index) => <button key={view} type="button" role="tab"
                         id={`snapshot-tab-${view}`} aria-controls={`snapshot-panel-${view}`} aria-selected={snapshotView === view}
                         tabIndex={snapshotView === view ? 0 : -1} aria-disabled={snapshotView !== view && (!!busy || mountBusy || (searching && view === "browser")) || undefined}

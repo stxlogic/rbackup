@@ -88,18 +88,76 @@ const snapshotViews = [
 ] as const;
 type SnapshotView = typeof snapshotViews[number][0];
 
-type Theme = "system" | "light" | "dark";
+const themes = { system: "System", light: "Light", dark: "Dark", charcoal: "Slate" } as const;
+type Theme = keyof typeof themes;
+
+function ThemePicker({ theme, onChange }: { theme: Theme; onChange: (value: Theme) => void }) {
+    const trigger = useRef<HTMLButtonElement>(null);
+    const menu = useRef<HTMLDivElement>(null);
+
+    return <div className="theme-picker">
+        <button ref={trigger} className="theme-trigger" type="button" aria-label="Theme" title={`Theme: ${themes[theme]}`}
+            aria-haspopup="menu" popoverTarget="theme-menu"
+            onKeyDown={event => {
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    menu.current?.showPopover();
+                }
+            }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+                <path d="M10 2h4l.5 2.4 1.8.8 2.1-1.3 2.8 2.8-1.3 2.1.7 1.7 2.4.5v4l-2.4.5-.7 1.7 1.3 2.1-2.8 2.8-2.1-1.3-1.8.8L14 24h-4l-.5-2.4-1.8-.8-2.1 1.3-2.8-2.8 1.3-2.1-.7-1.7L1 15v-4l2.4-.5.7-1.7-1.3-2.1 2.8-2.8 2.1 1.3 1.8-.8Z" transform="translate(0 -1)" />
+                <circle cx="12" cy="12" r="3.5" />
+            </svg>
+        </button>
+        <div ref={menu} id="theme-menu" className="theme-menu" popover="auto" role="menu" aria-label="Theme"
+            onToggle={event => {
+                const panel = event.currentTarget;
+                if (!panel.matches(":popover-open") || !trigger.current) return;
+                const rect = trigger.current.getBoundingClientRect();
+                panel.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+                panel.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - panel.offsetHeight - 8))}px`;
+                panel.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
+            }}
+            onKeyDown={event => {
+                const items = Array.from(event.currentTarget.querySelectorAll("button"));
+                const index = items.indexOf(document.activeElement as HTMLButtonElement);
+                const next = ({ ArrowDown: (index + 1) % items.length, ArrowUp: (index + items.length - 1) % items.length,
+                    Home: 0, End: items.length - 1 } as Record<string, number>)[event.key];
+                if (next !== undefined) {
+                    event.preventDefault();
+                    items[next].focus();
+                } else if (event.key === "Tab") {
+                    event.currentTarget.hidePopover();
+                }
+            }}>
+            <div className="theme-caption">Theme</div>
+            {(Object.keys(themes) as Theme[]).map(value =>
+                <button key={value} type="button" role="menuitemradio" tabIndex={-1} aria-checked={theme === value}
+                    onClick={() => {
+                        onChange(value);
+                        menu.current?.hidePopover();
+                        trigger.current?.focus();
+                    }}>
+                    <span className="theme-swatch" data-palette={value} aria-hidden="true" />
+                    {themes[value]}
+                    {theme === value && <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                        strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 8 3 3 7-7" /></svg>}
+                </button>)}
+        </div>
+    </div>;
+}
 
 /** Render the desktop workspace and own theme, profiles, connection, operation, snapshot, restore, and retention state. Browser mode previews the interface without executing restic. */
 function App() {
     const [theme, setTheme] = useState<Theme>(() => {
         try {
             const saved = localStorage.getItem("restic-theme");
-            return saved === "light" || saved === "dark" ? saved : "system";
+            return saved && Object.keys(themes).includes(saved) ? saved as Theme : "system";
         } catch { return "system"; }
     });
     const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
-    const darkTheme = theme === "system" ? systemDark : theme === "dark";
+    const resolvedTheme = theme === "system" ? (systemDark ? "dark" : "light") : theme;
     useEffect(() => {
         const preference = window.matchMedia("(prefers-color-scheme: dark)");
         const update = () => setSystemDark(preference.matches);
@@ -108,9 +166,9 @@ function App() {
         return () => preference.removeEventListener("change", update);
     }, []);
     useEffect(() => {
-        document.documentElement.dataset.theme = darkTheme ? "dark" : "light";
+        document.documentElement.dataset.theme = resolvedTheme;
         try { localStorage.setItem("restic-theme", theme); } catch { /* Theme still works without storage. */ }
-    }, [darkTheme, theme]);
+    }, [resolvedTheme, theme]);
     const [profiles, setProfiles] = useState<Profile[]>(load);
     const [active, setActive] = useState(() => {
         try {
@@ -854,17 +912,7 @@ function App() {
                     <span role="status" className={`profile-connection status-indicator result-${busy === "repository connection" ? "progress" : connected ? "success" : "warning"}`}>
                         {busy === "repository connection" ? "Connecting…" : connected ? "Repository Connected" : "Not connected"}
                     </span>
-                    <button className="theme-switch" type="button" role="switch" aria-label="Dark theme" aria-checked={darkTheme}
-                        title={darkTheme ? "Switch to light theme" : "Switch to dark theme"}
-                        onClick={() => setTheme(darkTheme ? "light" : "dark")}>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
-                            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            {darkTheme ? <>
-                                <circle cx="12" cy="12" r="4" />
-                                <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5" />
-                            </> : <path d="M20.5 15a8.5 8.5 0 0 1-11-11A8.5 8.5 0 1 0 20.5 15Z" />}
-                        </svg>
-                    </button>
+                    <ThemePicker theme={theme} onChange={setTheme} />
                 </div>
             </header>
             <div className={`main-content${tab === "Snapshots" ? (snapshotView === "browser" ? " snapshot-browser-view" : " snapshot-history-view") : ""}`} ref={mainContent} role="region" aria-label="Workspace content" tabIndex={0}>

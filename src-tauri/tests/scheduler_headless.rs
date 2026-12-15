@@ -175,12 +175,7 @@ exit 2
     let state = fixture.state("maintenance").unwrap();
     assert_eq!(state["state"], "incomplete");
     assert_eq!(state["code"], 3);
-    assert!(
-        state["message"]
-            .as_str()
-            .unwrap()
-            .contains("unreadable files skipped")
-    );
+    assert_eq!(state["message"], "lost+found: permission denied");
 }
 
 #[test]

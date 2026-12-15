@@ -78,6 +78,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: installer-*
@@ -88,5 +92,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
+          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          notes_file="docs/releases/$version.md"
+          notes=(--generate-notes)
+          if [[ -s "$notes_file" ]]; then
+            notes=(--notes-file "$notes_file")
+          fi
           gh release create "$RELEASE_TAG" installers/* \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft "${notes[@]}"

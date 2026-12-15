@@ -1530,6 +1530,18 @@ body {
     overflow: hidden;
 }
 
+:root.linux-window {
+    background: transparent;
+}
+
+.linux-window #root {
+    background: var(--workspace-background);
+}
+
+.linux-window:not(.edge-to-edge) #root {
+    clip-path: inset(0 round 0 0 8px 8px);
+}
+
 .app-shell>main {
     --workspace-left: 42px;
     --workspace-right: 42px;

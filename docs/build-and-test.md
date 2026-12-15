@@ -60,7 +60,7 @@ The separate [macOS Apple Silicon test](../.github/workflows/apple-silicon.yml) 
 
 ## Draft GitHub releases
 
-Push a version tag such as `rbackup-0.2.1` or `v0.2.1` that matches the version in the tagged commit. In GitHub, open **Actions → Draft desktop release → Run workflow** and enter that tag. The [release workflow](../.github/workflows/release.yml) builds Linux DEB and RPM packages, Windows NSIS and MSI installers, and an unsigned universal macOS DMG. After all builds succeed, it attaches the installers to a draft GitHub Release with generated notes. Review the draft before publishing and sign and notarize the macOS bundle for public distribution.
+Push a version tag such as `rbackup-0.2.1` or `v0.2.1` that matches the version in the tagged commit. In GitHub, open **Actions → Draft desktop release → Run workflow** and enter that tag. The [release workflow](../.github/workflows/release.yml) builds Linux DEB and RPM packages, Windows NSIS and MSI installers, and an unsigned universal macOS DMG. After all builds succeed, it attaches the installers to a draft GitHub Release with the Markdown notes from `docs/releases/<version>.md` in the tagged commit. If that file is absent, GitHub generates the notes. Review the draft before publishing and sign and notarize the macOS bundle for public distribution.
 
 ## Validation
 

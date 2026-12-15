@@ -841,7 +841,7 @@ function App() {
         const compact = !mobile && compactSidebar;
         return <>
             <div className="brand">
-                <img className="brand-mark" src="/rbackup.svg" alt={compact ? "rbackup" : ""} width="40" height="40" />
+                <img className="brand-mark" src="/rbackup-rounded.svg" alt={compact ? "rbackup" : ""} width="40" height="40" />
                 {!compact && <div>rbackup<span>Backup Manager for Restic</span></div>}
             </div>
             <div className="nav-label">

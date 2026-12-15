@@ -117,12 +117,38 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .find(|config| config.label == "main")
         .ok_or("Main window configuration is missing")?;
-    let window = WebviewWindowBuilder::from_config(app, config)?
+    let builder = WebviewWindowBuilder::from_config(app, config)?
         .icon(tauri::include_image!("./icons/128x128.png"))?
         .inner_size(geometry.width, geometry.height)
         .maximized(false)
-        .visible(false)
-        .build()?;
+        .visible(false);
+    #[cfg(target_os = "linux")]
+    let builder = builder
+        .transparent(true)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
+        .initialization_script(
+            "document.addEventListener('DOMContentLoaded', () => {
+                document.documentElement.classList.add('linux-window');
+            }, { once: true });",
+        );
+    let window = builder.build()?;
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::{gdk::WindowState, prelude::WidgetExt};
+
+        let webview = window.clone();
+        window
+            .gtk_window()?
+            .connect_window_state_event(move |_, event| {
+                let edge_to_edge = event.new_window_state().intersects(
+                    WindowState::MAXIMIZED | WindowState::FULLSCREEN | WindowState::TILED,
+                );
+                let _ = webview.eval(format!(
+                    "document.documentElement?.classList.toggle('edge-to-edge', {edge_to_edge});"
+                ));
+                gtk::glib::Propagation::Proceed
+            });
+    }
     if let Some(position) = restored_position {
         if let Err(error) = window.set_position(position) {
             eprintln!("Could not restore window position: {error}");

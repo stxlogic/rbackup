@@ -1,3 +1,5 @@
+import WindowTitlebar from "./WindowTitlebar";
+import { backupOutcomes, backupOverdue, type BackupHistory } from "./backupHistory";
 import { useEffect, useRef, useState } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { getTauriVersion } from "@tauri-apps/api/app";
@@ -13,24 +15,12 @@ import RcloneSetup from "./RcloneSetup";
 import RepositoryDialog from "./RepositoryDialog";
 import SftpSetup from "./SftpSetup";
 import S3Setup from "./S3Setup";
-import { lastSuccess, scheduledFailure, schedulerAction, type RunSummary } from "./scheduler";
+import RepairPanel from "./RepairPanel";
+import ThemedSelect from "./ThemedSelect";
+import { backupSteps, formatBackupStepTime, type BackupStep, lastSuccess, scheduledFailure, schedulerAction, type RunSummary } from "./scheduler";
 
 type MountedSnapshot = { snapshot: string; path: string; repository: string };
 type Result = { stdout: string; stderr: string; code: number; interruptedMaintenance?: string; repositoryId?: string };
-const backupSteps = {
-    prepare: "Preparing backup…",
-    unlock: "Checking repository locks…",
-    backup: "Backing up files…",
-    check: "Verifying repository structure…",
-    check_data: "Verifying all backup data…",
-    verify_snapshot_data: "Verifying new snapshot data…",
-    forget: "Applying snapshot retention…",
-    prune: "Pruning unused data…",
-    stats: "Refreshing repository statistics…",
-    reload: "Reloading snapshots…",
-};
-type BackupStep = keyof typeof backupSteps;
-
 type RepositoryHealth = {
     repository: HealthCheck | null;
     attempt: HealthCheck | null;
@@ -179,7 +169,7 @@ function App() {
     useEffect(() => {
         try { localStorage.setItem("restic-active-profile", active); } catch { /* Selection still works without storage. */ }
     }, [active]);
-    const profile = profiles.find(p => p.id === active)!;
+    const profile = profiles.find(p => p.id === active) ?? profiles[0];
     const repositoryKey = JSON.stringify([profile.id, profile.repository]);
     const [healthRepository, setHealthRepository] = useState<{ key: string; id?: string }>();
     const repositoryId = healthRepository?.key === repositoryKey ? healthRepository.id : rememberedRepositoryId();
@@ -201,6 +191,37 @@ function App() {
     const health = repositoryId && savedHealth?.id === repositoryId ? savedHealth.value : undefined;
     const [password, setPassword] = useState("");
     const [tab, setTab] = useState(profile.repository ? "Overview" : "Repository");
+    const [backupHistory, setBackupHistory] = useState<{ key: string; value?: BackupHistory; error?: string }>();
+    const [historyRevision, refreshHistory] = useState(0);
+    const desktop = isTauri();
+    const historyVisible = tab === "Overview" || tab === "Logs";
+    useEffect(() => {
+        if (!desktop || !historyVisible || !profile.repository.trim()) return;
+        let stopped = false;
+        let loading = false;
+        async function poll() {
+            if (loading) return;
+            loading = true;
+            try {
+                const value = await invoke<BackupHistory>("backup_history", { profileId: profile.id, repository: profile.repository });
+                if (!stopped) setBackupHistory({ key: repositoryKey, value });
+            } catch (error) {
+                if (!stopped) setBackupHistory(previous => ({
+                    key: repositoryKey,
+                    value: previous?.key === repositoryKey ? previous.value : undefined,
+                    error: String(error),
+                }));
+            } finally {
+                loading = false;
+            }
+        }
+        void poll();
+        const timer = window.setInterval(() => void poll(), 5000);
+        return () => { stopped = true; window.clearInterval(timer); };
+    }, [desktop, historyVisible, historyRevision, profile.id, profile.repository, repositoryKey]);
+    const currentHistory = backupHistory?.key === repositoryKey ? backupHistory : undefined;
+    const lastBackup = currentHistory?.value?.history.lastSuccess;
+    const overdue = currentHistory?.value ? backupOverdue(currentHistory.value) : false;
     const [backupView, setBackupView] = useState<typeof backupViews[number][0]>("backup");
     const mobileMenu = useRef<HTMLDialogElement>(null);
     const pageHeading = useRef<HTMLHeadingElement>(null);
@@ -272,6 +293,7 @@ function App() {
         };
     }
     const [selected, setSelected] = useState("");
+    const [snapshotPage, setSnapshotPage] = useState(0);
     const [snapshotView, setSnapshotView] = useState<SnapshotView>("history");
     const [mounted, setMounted] = useState<MountedSnapshot | null>(null);
     const [mountBusy, setMountBusy] = useState(false);
@@ -307,7 +329,6 @@ function App() {
     const [preview, setPreview] = useState("");
     const [confirmation, setConfirmation] = useState("");
     const stats = health?.stats;
-    const desktop = isTauri();
     const [resticVersion, setResticVersion] = useState("—");
     const [tauriVersion, setTauriVersion] = useState("—");
     useEffect(() => {
@@ -379,6 +400,7 @@ function App() {
                 profile.passwordFile,
                 pendingPasswordFile(localStorage.getItem(pendingPasswordKey)),
             ])].filter(path => path && !referenced.has(path));
+            setActive(next[0].id);
             save(next);
             reset();
             try {
@@ -386,8 +408,6 @@ function App() {
                 if (desktop && paths.length) await invoke("remove_password_files", { paths });
             } catch (error) {
                 throw new Error(`Repository profile removed. ${String(error)}`);
-            } finally {
-                setActive(next[0].id);
             }
         } catch (error) {
             setFeedbackTarget({ tab: "Repository", action: "repository" });
@@ -422,7 +442,7 @@ function App() {
     /** Persist one field and invalidate loaded data when the location changes. */
     function update<K extends keyof Profile>(key: K, value: Profile[K]) { save(profiles.map(p => p.id === active ? { ...p, [key]: value } : p)); if (key === "repository" || key === "passwordFile") { setFeedbackTarget(undefined); setConnected(false); setSnapshots([]); setSelected(""); setSnapshotView("history"); setPreview(""); } }
     function invokeRestic(operation: string, extra: Record<string, unknown> = {}, onMatches?: Channel<Entry[]>, onStep?: Channel<BackupStep>) {
-        return invoke<Result>(onMatches ? "search_restic" : onStep ? "run_backup" : "run_restic", { onMatches, onStep, request: { repository: profile.repository, ...credentials, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
+        return invoke<Result>(onMatches ? "search_restic" : onStep ? "run_backup" : "run_restic", { onMatches, onStep, profileId: profile.id, request: { repository: profile.repository, ...credentials, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
     }
     /** Run and record one operation, reloading snapshots after a backup or prune. */
     async function run(operation: string, extra: Record<string, unknown> = {}, throwErrors = false) {
@@ -448,12 +468,14 @@ function App() {
         try {
             if (!desktop) throw new Error("Open the desktop app with npm run tauri dev to run restic. Browser mode only previews the interface.");
             const onStep = showBackupSteps ? new Channel<BackupStep>(beginStep) : undefined;
-            const result = await invokeRestic(operation, extra, undefined, onStep);
+            const result = await invokeRestic(operation, extra, undefined, onStep).finally(() => {
+                if (showBackupSteps) refreshHistory(revision => revision + 1);
+            });
             if (result.repositoryId) rememberRepositoryId(result.repositoryId);
             setOutput([result.stdout, result.stderr].filter(Boolean).join("\n"));
             const incomplete = operation === "backup" && result.code === 3 && !result.interruptedMaintenance;
             reloadSnapshots = (operation === "backup" && !dryRun && (result.code === 0 || incomplete || !!result.interruptedMaintenance))
-                || (operation === "prune" && result.code === 0);
+                || (["prune", "repair_index", "repair_index_all", "repair_packs", "repair_snapshots", "recover"].includes(operation) && result.code === 0);
             const tone: typeof noticeTone = result.code === 0 ? "success" : incomplete || result.code === 130 || (operation === "snapshots" && result.code === 10) ? "warning" : "error";
             const outcome = result.interruptedMaintenance
                 ? `Backup completed; maintenance ${result.code === 130 ? "cancelled" : `failed (exit ${result.code})`}`
@@ -538,7 +560,7 @@ function App() {
     const repositoryCheck = health?.repository ?? health?.attempt;
     const incompleteAttempt = health?.repository && health.attempt?.status === "checkIncomplete" ? health.attempt : null;
     const repositoryIssue = repositoryCheck?.status === "issuesFound" || repositoryCheck?.status === "checkIncomplete" || !!incompleteAttempt;
-    const issueCount = Number(Boolean(scheduleIssue)) + Number(repositoryIssue);
+    const issueCount = Number(Boolean(scheduleIssue)) + Number(repositoryIssue) + Number(overdue);
     const latestSnapshot = connected ? snapshots[0] : undefined;
 
     const refreshedScheduledRuns = useRef(new Map<string, string>());
@@ -611,6 +633,7 @@ function App() {
     }
     function setSnapshotList(data: Snapshot[] | null, keepMountedBrowser = false) {
         setSnapshots((data ?? []).sort((a, b) => Date.parse(b.time) - Date.parse(a.time)));
+        setSnapshotPage(0);
         setConnected(true);
         if (!keepMountedBrowser) { setSelected(""); setSnapshotView("history"); }
         setPreview("");
@@ -804,6 +827,9 @@ function App() {
         });
     }
     const filtered = snapshots.filter(s => `${s.id} ${s.hostname} ${s.paths.join(" ")} ${s.tags?.join(" ")}`.toLowerCase().includes(query.toLowerCase()));
+    const snapshotPageSize = 100;
+    const pageCount = Math.ceil(filtered.length / snapshotPageSize);
+    const visibleSnapshots = filtered.slice(snapshotPage * snapshotPageSize, (snapshotPage + 1) * snapshotPageSize);
     const policyKey = JSON.stringify([active, profile.repository, policy]);
     const progressText = busy === "repository connection"
         ? cancelling ? (connected ? "Cancelling repository refresh…" : "Cancelling repository connection…")
@@ -825,7 +851,7 @@ function App() {
         const canCancel = !!busy && busy !== "profile removal";
         return <div className={`${statusClass} action-feedback`}>
             <span role="status">{statusMessage}</span>
-            {busy && backupStep && !cancelling && <small> · {Math.floor(stepSeconds / 60)}m {String(stepSeconds % 60).padStart(2, "0")}s on this step</small>}
+            {busy && backupStep && !cancelling && <small> · {formatBackupStepTime(stepSeconds)}</small>}
             {canCancel && cancelLink()}
             {canCancel && cancelError && <div role="alert" className="result-error">{cancelError}</div>}
         </div>;
@@ -884,7 +910,9 @@ function App() {
             </div>}
         </>;
     };
-    return <div className={compactSidebar ? "app-shell compact-sidebar" : "app-shell"}>
+    return <>
+        {desktop && <WindowTitlebar />}
+        <div className={compactSidebar ? "app-shell compact-sidebar" : "app-shell"}>
         <aside className="sidebar desktop-sidebar">{sidebarContents()}</aside>
         <dialog ref={mobileMenu} id="mobile-navigation" className="mobile-menu" aria-label="Main navigation"
             onClose={() => setMenuOpen(false)} onClick={event => { if (event.target === event.currentTarget) mobileMenu.current?.close(); }}>
@@ -903,10 +931,9 @@ function App() {
                         </svg>
                     </button>
                     <div className="header-repository">
-                        <select id="active-repository" aria-label="Active repository" disabled={!!busy || listing || searching || mountBusy} value={active}
-                            onChange={event => { reset(); setActive(event.target.value); }}>
-                            {profiles.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-                        </select>
+                        <ThemedSelect className="repository-select" ariaLabel="Active repository" disabled={!!busy || listing || searching || mountBusy} value={active}
+                            options={profiles.map(item => ({ value: item.id, label: item.name }))}
+                            onChange={id => { reset(); setActive(id); }} />
                         <button className="primary" type="button" disabled={!!busy || listing || searching || mountBusy} onClick={addProfile}>+ New repository</button>
                     </div>
                     <span role="status" className={`profile-connection status-indicator result-${busy === "repository connection" ? "progress" : connected ? "success" : "warning"}`}>
@@ -1005,6 +1032,14 @@ function App() {
                                 <h2 id="overview-health">Health</h2>
                                 {issueCount > 0 && <span className="overview-health-status result-warning">{issueCount} {issueCount === 1 ? "issue" : "issues"}</span>}
                             </div>
+                            <div className="overview-health-row">
+                                <strong>Last successful backup</strong>
+                                <small>{lastBackup ? new Date(lastBackup * 1000).toLocaleString()
+                                    : currentHistory?.error ? "History unavailable"
+                                    : currentHistory?.value ? "No recorded success" : "—"}</small>
+                                {currentHistory?.value?.calendarUnavailable && <span className="result-warning">Schedule unavailable · overdue status unknown</span>}
+                                {overdue && <span className="result-warning">Backup overdue</span>}
+                            </div>
                             {scheduleIssue && <div className="overview-health-row">
                                 <strong>{summary?.serviceError.includes("203/EXEC") ? "Scheduled backup didn’t start" : summary?.lastRun?.state === "incomplete" && !summary.serviceError ? "Scheduled backup incomplete" : "Scheduled backup failed"}</strong>
                                 <small>Last successful scheduled run: {lastSuccess(summary?.lastRun)}</small>
@@ -1031,9 +1066,9 @@ function App() {
                 </>}
                 {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2><p>Repository settings save automatically on this device.</p>{repositoryType === "sftp" && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} value={profile.name} onChange={e => update("name", e.target.value)} /></label>
                 <label className="repository-type">Repository type
-                    <select value={repositoryType} onChange={e => setSelectedRepositoryType(e.target.value as RepositoryType)}>
-                        {Object.entries(repositoryTypes).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
-                    </select>
+                    <ThemedSelect ariaLabel="Repository type" value={repositoryType}
+                        options={Object.entries(repositoryTypes).map(([value, label]) => ({ value, label }))}
+                        onChange={value => setSelectedRepositoryType(value as RepositoryType)} />
                 </label>
                 {repositoryType === "sftp" && <SftpSetup key={profile.id} useLocation={updateRepositoryLocation} />}
                 {repositoryType === "rclone" && <RcloneSetup key={profile.id} useLocation={updateRepositoryLocation} />}
@@ -1063,7 +1098,7 @@ function App() {
                         <div className="retention-grid">{(["keepLast", "keepDaily", "keepWeekly", "keepMonthly"] as const).map((key, i) => <label key={key}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={profile.maintenance![key]} onChange={e => update("maintenance", { ...profile.maintenance!, [key]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) })} /></label>)}</div>
                         <p className="result-warning">Automatic retention deletes snapshots outside this policy; pruning reclaims their unused storage. Keep at least one retention count above zero.</p>
                     </>}
-                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><CheckMenu {...repositoryChecks} />{actionFeedback("check")}</section><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button disabled={searching} onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={searching || preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" disabled={searching} onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
+                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><CheckMenu {...repositoryChecks} />{actionFeedback("check")}</section><RepairPanel run={run} disabled={searching} /><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button disabled={searching} onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={searching || preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" disabled={searching} onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
             </fieldset>
             {(tab === "Backup" || tab === "Logs") && <div
                 id={tab === "Backup" ? "backup-panel-schedule" : undefined}
@@ -1073,6 +1108,18 @@ function App() {
                 <SchedulePanel key={profile.id} profile={profile} busy={!!busy} beforeSave={flushScheduleProfiles} showLogs={tab === "Logs"} openLogs={() => navigate("Logs")} />
             </div>}
             {tab === "Logs" && <>
+                <section className="card" aria-labelledby="backup-history">
+                    <h2 id="backup-history">Backup history</h2>
+                    {currentHistory?.error && <p className="result-warning">Could not load backup history. {currentHistory.error}</p>}
+                    {currentHistory?.value?.history.attempts.length === 0 && <p>No backup attempts recorded yet.</p>}
+                    {currentHistory?.value?.history.attempts.map((attempt, index) => {
+                        const { label, tone } = backupOutcomes[attempt.outcome];
+                        return <div className="activity" key={`${attempt.started}-${attempt.finished}-${index}`}>
+                            <span>{new Date(attempt.finished * 1000).toLocaleString()} · {attempt.scheduled ? "Scheduled" : "Manual"}</span>
+                            <span className={`result-${tone}`}>{label}{attempt.maintenance ? ` · ${attempt.maintenance}` : ""}{attempt.code ? ` · Exit ${attempt.code}` : ""}{attempt.diagnostic && ` · ${attempt.diagnostic}`}</span>
+                        </div>;
+                    })}
+                </section>
                 <section className="card output-card"><h2>Operation output</h2>
                     <OperationOutput output={output} empty="Command output will appear here when an operation finishes." />
                 </section>
@@ -1100,7 +1147,7 @@ function App() {
                         <div className="card-heading">
                             <h2>Snapshot history <span className="count">{snapshots.length}</span></h2>
                             <div className="snapshot-actions snapshot-filter">
-                                <input aria-label="Filter snapshots" placeholder="Filter by host, path, tag or ID…" value={query} onChange={e => setQuery(e.target.value)} />
+                                <input aria-label="Filter snapshots" placeholder="Filter by host, path, tag or ID…" value={query} onChange={e => { setQuery(e.target.value); setSnapshotPage(0); }} />
                             </div>
                         </div>
                         {actionFeedback("delete snapshot", "restore")}
@@ -1109,7 +1156,7 @@ function App() {
                             <div className="table-scroll snapshot-history-list" role="region" aria-label="Snapshot history" tabIndex={0}>
                                 <table>
                                     <thead><tr><th>ID</th><th>Created</th><th>Host</th><th>Sources</th><th>Tags</th><th>Actions</th></tr></thead>
-                                    <tbody>{filtered.map(snapshot => {
+                                    <tbody>{visibleSnapshots.map(snapshot => {
                                         const label = snapshot.short_id || snapshot.id.slice(0, 8);
                                         const sources = snapshot.paths.join(", ");
                                         const isMounted = mounted?.repository === profile.repository && mounted.snapshot === snapshot.id;
@@ -1148,6 +1195,11 @@ function App() {
                                         </tr>;
                                     })}</tbody>
                                 </table>
+                                {pageCount > 1 && <div className="snapshot-pagination" aria-label="Snapshot history pages">
+                                    <span>Showing {snapshotPage * snapshotPageSize + 1}–{Math.min((snapshotPage + 1) * snapshotPageSize, filtered.length)} of {filtered.length}</span>
+                                    <button type="button" disabled={snapshotPage === 0} onClick={() => setSnapshotPage(page => Math.max(0, page - 1))}>Previous</button>
+                                    <button type="button" disabled={snapshotPage + 1 >= pageCount} onClick={() => setSnapshotPage(page => Math.min(pageCount - 1, page + 1))}>Next</button>
+                                </div>}
                             </div>}
                     </fieldset>
                 </div>
@@ -1156,12 +1208,9 @@ function App() {
                     {!chosen && <p className="empty">{connected ? "No snapshots to browse." : "Connect to a repository to browse snapshots."}</p>}
                     {browsing && chosen && <SnapshotBrowser
                         key={JSON.stringify([active, chosen.id, chosenMountPath])} snapshot={chosen}
-                        snapshotPicker={<label className="dropdown">Snapshot<select value={chosen.id} disabled={!!busy || listing || searching || mountBusy}
-                            onChange={event => setSelected(event.target.value)}>
-                            {browseSnapshots.map(item => <option key={item.id} value={item.id}>
-                                {item.short_id || item.id.slice(0, 8)} · {item.hostname}{item.time ? ` · ${new Date(item.time).toLocaleString()}` : ""}
-                            </option>)}
-                        </select></label>}
+                        snapshotPicker={<label className="dropdown">Snapshot<ThemedSelect ariaLabel="Snapshot" value={chosen.id} disabled={!!busy || listing || searching || mountBusy}
+                            onChange={setSelected} options={browseSnapshots.map(item => ({ value: item.id,
+                                label: `${item.short_id || item.id.slice(0, 8)} · ${item.hostname}${item.time ? ` · ${new Date(item.time).toLocaleString()}` : ""}` }))} /></label>}
                         loadDirectory={loadDirectory} busy={!!busy} mountBusy={mountBusy}
                         mountFeedback={actionFeedback("mount")} mountedPath={chosenMountPath} unmount={chosenMountPath ? () => void mountAction("stop") : undefined}
                         mount={() => void mountAction("start", chosen.id)} cancel={cancelOperation} cancelling={cancelling} cancelError={cancelError}
@@ -1181,6 +1230,7 @@ function App() {
             </div>
 
         </main>
-    </div>;
+        </div>
+    </>;
 }
 export default App;

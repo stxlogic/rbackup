@@ -30,6 +30,7 @@ textarea {
     height: 48px;
 }
 
+
 button {
     height: 40px;
     @apply cursor-pointer rounded-lg bg-white;
@@ -895,9 +896,11 @@ button:focus-visible {
 
 .header-repository {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(220px, 1fr) auto;
     align-items: center;
     gap: 4px 8px;
+    flex: 0 1 450px;
+    width: min(450px, 48vw);
     min-width: 0;
 }
 
@@ -942,6 +945,30 @@ button:focus-visible {
     box-shadow: 0 8px 28px #0002, 0 2px 5px #0001;
 }
 
+.option-menu { width: min(320px, calc(100vw - 16px)); }
+.themed-select { width: 100%; min-width: 0; }
+.repository-select .themed-select-trigger { width: 100%; }
+.repository-select .option-menu { width: min(300px, calc(100vw - 16px)); }
+.themed-select-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+    height: 40px;
+    min-height: 40px;
+    padding: 8px 12px;
+    border: 1px solid #cfd8e5;
+    border-radius: 8px;
+    background: #fff;
+    color: #24344d;
+    text-align: left;
+    font-weight: 400;
+}
+.themed-select-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.themed-select-trigger svg { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; }
+
 .theme-caption {
     padding: 6px 10px 8px;
     margin-bottom: 4px;
@@ -950,7 +977,7 @@ button:focus-visible {
     font-weight: 600;
 }
 
-:root .theme-picker .theme-menu button {
+:root :is(.theme-picker, .themed-select) .theme-menu button {
     @apply flex w-full items-center font-medium;
     gap: 10px;
     border: 0;
@@ -960,7 +987,7 @@ button:focus-visible {
     font-size: 13px;
 }
 
-:root .theme-picker .theme-menu button:is(:hover, :focus-visible, [aria-checked="true"]) {
+:root :is(.theme-picker, .themed-select) .theme-menu button:is(:hover, :focus-visible, [aria-checked="true"]) {
     background: var(--selected, #edf2fa);
 }
 
@@ -1380,6 +1407,17 @@ button:focus-visible {
     margin: 8px 0;
 }
 
+.schedule-details > .schedule-current-state {
+    flex-direction: row;
+    align-items: baseline;
+}
+
+.schedule-current-state dd {
+    flex: 1;
+    min-width: 0;
+    white-space: normal;
+}
+
 .schedule-details dt {
     min-width: 95px;
     font-weight: 600;
@@ -1427,6 +1465,19 @@ button:focus-visible {
     overflow: auto;
     scrollbar-gutter: stable;
 }
+
+.snapshot-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.snapshot-pagination span { margin-inline-end: auto; }
 
 .snapshot-history-list table {
     table-layout: fixed;
@@ -1919,6 +1970,8 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 
     .header-repository {
         flex: 1;
+        width: auto;
+        grid-template-columns: minmax(0, 1fr) auto;
     }
 
     .header-controls :is(select, button) {
@@ -2577,4 +2630,119 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 
 :root:is([data-theme="dark"], [data-theme="charcoal"]) .health-menu button:is(:hover, :focus-visible) {
     background: var(--menu-hover);
+}
+
+.custom-titlebar {
+    background: transparent;
+}
+
+.custom-titlebar #root {
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--workspace-background);
+}
+
+.window-titlebar {
+    --titlebar-background: #142139;
+    position: relative;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    height: 42px;
+    color: var(--ink, #f5f7fb);
+    background: var(--titlebar-background);
+    user-select: none;
+}
+
+:root[data-theme="dark"] .window-titlebar {
+    --titlebar-background: #212121;
+}
+
+:root[data-theme="charcoal"] .window-titlebar {
+    --titlebar-background: #192028;
+}
+
+.titlebar-drag {
+    display: flex;
+    flex: 1;
+    height: 100%;
+}
+
+.titlebar-controls {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding-inline: 6px;
+}
+
+.titlebar-controls button {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 30px;
+    min-height: 0;
+    padding: 0;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    border-radius: 50%;
+}
+
+.titlebar-controls button:hover {
+    background: #ffffff18;
+}
+
+.titlebar-controls .titlebar-close:hover {
+    background: #a12f3b;
+}
+
+.titlebar-controls svg {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.titlebar-restore,
+.edge-to-edge .titlebar-maximize,
+.titlebar-controls-leading {
+    display: none;
+}
+
+.edge-to-edge .titlebar-restore {
+    display: block;
+}
+
+.macos-window .titlebar-controls-leading {
+    display: flex;
+}
+
+.macos-window .titlebar-controls-trailing {
+    display: none;
+}
+
+.linux-window:not(.edge-to-edge) #root,
+.macos-window:not(.edge-to-edge) #root {
+    clip-path: inset(0 round 12px);
+}
+
+.custom-titlebar .app-shell {
+    min-height: calc(100dvh - 42px);
+}
+
+.custom-titlebar .app-shell > main {
+    height: calc(100dvh - 42px);
+}
+
+.custom-titlebar .desktop-sidebar {
+    top: 42px;
+}
+
+@media (max-width: 720px) {
+    .custom-titlebar .desktop-sidebar {
+        top: 0;
+    }
 }

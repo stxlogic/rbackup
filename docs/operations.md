@@ -8,6 +8,10 @@ Remote backend support uses restic repository URLs and credentials inherited fro
 
 For AWS S3 or compatible storage, select **S3** under **Repository type** and enter the service endpoint, bucket, and optional repository prefix. Select **Use S3 location**, then **Connect repository**. Configure provider credentials for the desktop process and the scheduled account, for example through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with `AWS_SESSION_TOKEN` for temporary credentials. Set `AWS_DEFAULT_REGION` in those environments when the provider requires a region override.
 
+## Repair and recovery
+
+Open **Maintenance → Repair and recovery** and run **Verify repository** first. Follow the Restic diagnostics: rebuild the index for index errors; enter the full damaged pack IDs reported by Restic before salvaging packs; preview snapshot repair before confirming it. Snapshot repair forgets the original damaged snapshots after creating repaired ones and can remove inaccessible files or directories. Recover creates a new snapshot from data not referenced by existing snapshots. Re-run an integrity check after repairs. Repair commands are serialized with other repository operations and use the active profile credential.
+
 SFTP connections use non-interactive SSH batch mode with strict host-key verification. Set up an SSH key or agent and verify the server's host key outside the app first; missing authentication or unknown/changed host keys fail in the app instead of asking for passwords or host approval. An encrypted SSH key must already be unlocked through an agent. The restic repository password and password file are separate from SSH authentication. These rules apply to stale-lock cleanup, manual backups, automatic maintenance and scheduled backups. On Windows, restic is launched without a console window; native Windows verification is still required for SSH subprocess behavior.
 
 ## Mount snapshots
@@ -77,3 +81,13 @@ Install rbackup in `/Applications` or another stable location. In **Repository**
 The schedule panel shows the last result and recent output from the last scheduled run. If macOS denies access to a source or destination, review the scheduled-run output and the relevant privacy or background item settings in System Settings. Schedule metadata and the operation lock are stored under `~/.local/share/tauri-backup-manager/`.
 
 To test with a disposable repository, enable a schedule, quit rbackup, and run `launchctl kickstart "gui/$(id -u)/com.michael.backup-manager.schedule.<profile-id>"` with the ID from the LaunchAgent filename. Reopen rbackup to verify the snapshot and logs. Test cancellation during a longer run, then disable the schedule and check that its LaunchAgent file has been removed.
+
+## Backup history and alerts
+
+**Overview** shows the most recent complete manual or scheduled backup recorded for the selected profile and repository location. A complete backup still counts when automatic maintenance fails. Incomplete and cancelled backups leave this time unchanged. An enabled schedule shows **Backup overdue** when an expected backup is two hours past due and no complete backup has been recorded since that occurrence. A manual backup can clear the overdue status. A new or changed schedule starts counting from its first expected occurrence.
+
+Overdue status uses the schedule's local time and selected weekdays. Disabled schedules do not show as overdue. The status is calculated for Overview and is not written to backup history or operation logs. Backup history records attempts and outcomes only.
+
+**Logs → Backup history** keeps the latest 100 completed attempts for each profile and repository location. The history starts with backups run after the upgrade. It contains result summaries, while **Operation output** and the scheduled job log contain command details.
+
+Scheduled failures, incomplete backups, and maintenance failures can show a desktop notification while rbackup is closed. Linux uses the systemd user service and `notify-send`. Windows uses the installed Start menu shortcut in the signed-in session, and macOS uses Notification Center from its LaunchAgent session. OS notification permissions and focus settings control whether a banner appears. If a runner never starts, check the scheduler result in Logs.

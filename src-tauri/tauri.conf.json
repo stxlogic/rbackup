@@ -13,6 +13,8 @@
     "windows": [
       {
         "title": "rbackup",
+        "decorations": false,
+        "transparent": true,
         "create": false,
         "width": 1100,
         "height": 760,

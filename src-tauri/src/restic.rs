@@ -91,6 +91,8 @@ pub struct Request {
     pub keep_monthly: u32,
     #[serde(default)]
     pub confirmation: String,
+    #[serde(default)]
+    pub pack_ids: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -349,6 +351,26 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
                 return Err("Type PRUNE to reclaim unused data.".into());
             }
         }
+        "repair_index" => a.extend(["repair".into(), "index".into()]),
+        "repair_index_all" => a.extend(["repair".into(), "index".into(), "--read-all-packs".into()]),
+        "repair_packs" => {
+            if r.pack_ids.is_empty() || r.pack_ids.iter().any(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit())) {
+                return Err("Select one or more valid full pack IDs from an integrity check.".into());
+            }
+            a.extend(["repair".into(), "packs".into()]);
+            a.extend(r.pack_ids.iter().cloned());
+            if r.confirmation != "REPAIR PACKS" { return Err("Type REPAIR PACKS to salvage and remove the selected damaged pack files.".into()); }
+        }
+        "repair_snapshots" => {
+            a.extend(["repair".into(), "snapshots".into()]);
+            a.push("--forget".into());
+            if r.dry_run { a.push("--dry-run".into()); }
+            else if r.confirmation != "REPAIR SNAPSHOTS" { return Err("Type REPAIR SNAPSHOTS to rewrite snapshots and remove inaccessible data.".into()); }
+        }
+        "recover" => {
+            if r.confirmation != "RECOVER" { return Err("Type RECOVER to create a recovery snapshot from unreferenced data.".into()); }
+            a.push("recover".into());
+        }
         _ => return Err("Unsupported restic operation.".into()),
     }
     Ok(a)
@@ -377,6 +399,14 @@ fn supports_snapshot_check(version: &str) -> bool {
         (Some(0), Some(minor)) => minor >= 19,
         (Some(major), Some(_)) => major > 0,
         _ => false,
+    }
+}
+
+pub(crate) fn backup_step(request: &Request) -> &str {
+    match request.operation.as_str() {
+        "check_snapshot" => "verify_snapshot_data",
+        "check" if request.read_data => "check_data",
+        operation => operation,
     }
 }
 

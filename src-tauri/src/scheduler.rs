@@ -1,5 +1,5 @@
 //! Native desktop scheduling and a shared headless backup runner. Configuration never contains passwords.
-use crate::{coordination, restic};
+use crate::{backup_history, coordination, restic};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -17,13 +17,13 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{cancel, status};
 #[cfg(target_os = "macos")]
-use macos::{remove_locked, save_locked, stop};
+use macos::{notify_failure, remove_locked, save_locked, stop, write_output};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::{cancel, status};
 #[cfg(windows)]
-use windows::{remove_locked, save_locked, stop};
+use windows::{notify_failure, remove_locked, save_locked, stop, write_output};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,12 +68,18 @@ struct Job {
     profile: Profile,
     schedule: Schedule,
     restic_path: PathBuf,
+    #[serde(default)]
+    calendar_since: Option<u64>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunState {
     pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_started: Option<u64>,
     pub started: u64,
     #[serde(default)]
     pub last_success: Option<u64>,
@@ -96,7 +102,7 @@ pub struct Status {
 }
 
 /// Reject path traversal and unit-name syntax in profile identifiers.
-fn validate_id(id: &str) -> Result<(), String> {
+pub(crate) fn validate_id(id: &str) -> Result<(), String> {
     if id.is_empty()
         || id.len() > 128
         || !id
@@ -233,6 +239,44 @@ fn read_job(id: &str) -> Result<Option<Job>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
+}
+
+fn calendar_since(previous: Option<&Job>, profile: &Profile, schedule: &Schedule) -> Option<u64> {
+    schedule.enabled.then(|| {
+        previous
+            .filter(|job| {
+                job.schedule == *schedule
+                    && job.profile.repository.trim() == profile.repository.trim()
+            })
+            .and_then(|job| job.calendar_since)
+            .unwrap_or_else(now)
+    })
+}
+
+pub(crate) fn history_calendar(
+    id: &str,
+    repository: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    fn matches(job: &Job, repository: &str) -> bool {
+        job.schedule.enabled && job.profile.repository.trim() == repository.trim()
+    }
+    let Some(mut job) = read_job(id)?.filter(|job| matches(job, repository)) else {
+        return Ok(None);
+    };
+    if job.calendar_since.is_none() {
+        let _lock = management_lock()?;
+        let Some(current) = read_job(id)?.filter(|job| matches(job, repository)) else {
+            return Ok(None);
+        };
+        job = current;
+        if job.calendar_since.is_none() {
+            job.calendar_since = Some(now());
+            write_json(&job_path(id)?, &job)?;
+        }
+    }
+    Ok(Some(
+        serde_json::json!({"schedule": job.schedule, "since": job.calendar_since}),
+    ))
 }
 
 /// All app restic processes coordinate through this stable lock file.
@@ -501,6 +545,7 @@ fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), String> {
     }
     let old = read_job(&profile.id)?;
     let id = &profile.id;
+    let calendar_since = calendar_since(old.as_ref(), &profile, &schedule);
     if !schedule.enabled {
         if old.as_ref().is_some_and(|j| j.schedule.enabled)
             || unit_directory()?
@@ -511,6 +556,7 @@ fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), String> {
             stop(id)?;
         }
         let job = Job {
+            calendar_since,
             profile,
             schedule,
             restic_path: old.map(|j| j.restic_path).unwrap_or_default(),
@@ -523,6 +569,7 @@ fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), String> {
     tool("systemd-analyze", &["calendar", &expression])?;
     let (service, timer) = units(id, &schedule, &app_executable()?)?;
     let job = Job {
+        calendar_since,
         profile: profile.clone(),
         schedule,
         restic_path: resolve_restic()?,
@@ -584,10 +631,12 @@ pub fn sync(profile: Profile) -> Result<(), String> {
     {
         stop(&profile.id)?;
         job.schedule.enabled = false;
+        job.calendar_since = None;
         job.profile = profile;
         write_json(&job_path(&job.profile.id)?, &job)?;
         return Err(format!("Schedule disabled: {error}"));
     }
+    job.calendar_since = calendar_since(Some(&job), &profile, &job.schedule);
     job.profile = profile;
     write_json(&job_path(&job.profile.id)?, &job)
 }
@@ -596,7 +645,11 @@ pub fn sync(profile: Profile) -> Result<(), String> {
 pub fn remove(id: &str) -> Result<(), String> {
     validate_id(id)?;
     let _lock = management_lock()?;
-    remove_locked(id)
+    remove_locked(id)?;
+    match fs::remove_dir_all(root()?.join("backup-history").join(id)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -792,10 +845,20 @@ fn install_signals() -> Result<(), String> {
 
 /// Run one saved backup without initializing Tauri or requiring a graphical session.
 pub fn run(id: &str) -> i32 {
+    let started = now();
     match run_job(id) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("Scheduled backup failed: {error}");
+            if validate_id(id).is_ok() {
+                if let Err(error) = backup_history::startup_failure(id, started) {
+                    eprintln!("Could not save startup failure: {error}");
+                }
+                #[cfg(any(target_os = "macos", windows))]
+                if let Err(error) = notify_failure() {
+                    eprintln!("Could not show backup notification: {error}");
+                }
+            }
             1
         }
     }
@@ -872,12 +935,18 @@ fn run_job(id: &str) -> Result<i32, String> {
     #[cfg(windows)]
     let _watch = windows::watch_cancel(id)?;
     let job = read_job(id)?.ok_or("Scheduled backup configuration was not found.")?;
-    if job.profile.id != id || !job.schedule.enabled {
-        return Err("Schedule is disabled or its profile ID does not match.".into());
+    if !job.schedule.enabled {
+        eprintln!("Schedule is disabled.");
+        return Ok(1);
+    }
+    if job.profile.id != id {
+        return Err("Scheduled profile ID mismatch.".into());
     }
     let state_file = state_path(id)?;
     let mut state = RunState {
         state: "waiting".into(),
+        step: None,
+        step_started: None,
         started: now(),
         last_success: read_state(id).ok().flatten().and_then(|previous| {
             if previous.state == "success" {
@@ -890,10 +959,14 @@ fn run_job(id: &str) -> Result<i32, String> {
         code: None,
         message: "Waiting for other app operations to finish.".into(),
     };
-    write_json(&state_file, &state)?;
     let mut current_operation = String::new();
     let mut diagnostic = None;
+    let mut repository = job.profile.repository;
+    let mut backup_result = None;
+    #[cfg(any(target_os = "macos", windows))]
+    let mut saved_output = None;
     let result = (|| {
+        write_json(&state_file, &state)?;
         #[cfg(target_os = "macos")]
         macos::clear_output(id)?;
         let _lock = coordination::acquire(&operation_lock()?, true, &restic::SIGNAL_CANCELLED)?;
@@ -908,12 +981,15 @@ fn run_job(id: &str) -> Result<i32, String> {
         if !current.schedule.enabled {
             return Ok(130);
         }
+        repository = current.profile.repository.clone();
         validate_backup(&current.profile)?;
         if !executable(&current.restic_path) {
             return Err("Saved restic executable is unavailable. Save the schedule again.".into());
         }
         state.state = "running".into();
-        state.message = "Backup in progress.".into();
+        state.step = Some("prepare".into());
+        state.step_started = Some(now());
+        state.message = "Preparing backup.".into();
         write_json(&state_file, &state)?;
         println!("Scheduled backup started: {}", current.profile.name);
         let result = restic::execute_job(
@@ -923,13 +999,17 @@ fn run_job(id: &str) -> Result<i32, String> {
                 if request.operation != "stats" {
                     current_operation = request.operation.clone();
                 }
+                state.step = Some(restic::backup_step(request).into());
+                state.step_started = Some(now());
                 if matches!(request.operation.as_str(), "check" | "forget" | "prune") {
                     state.message = format!(
                         "Backup completed; automatic {} in progress.",
                         current_operation
                     );
-                    write_json(&state_file, &state)?;
                     println!("{}", state.message);
+                }
+                if let Err(error) = write_json(&state_file, &state) {
+                    eprintln!("Could not update scheduled backup progress: {error}");
                 }
                 let output = restic::run_command(
                     request,
@@ -949,6 +1029,7 @@ fn run_job(id: &str) -> Result<i32, String> {
                 Ok(output)
             },
         )?;
+        backup_result = Some((result.code, result.interrupted_maintenance.clone()));
         #[cfg(unix)]
         {
             eprint!("{}", result.stderr);
@@ -959,21 +1040,21 @@ fn run_job(id: &str) -> Result<i32, String> {
                 }
             }
         }
-        #[cfg(target_os = "macos")]
-        macos::write_output(id, &result)?;
-        #[cfg(windows)]
-        windows::write_output(id, &result)?;
-        Ok::<i32, String>(result.code)
+        let code = result.code;
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            saved_output = Some(result);
+        }
+        Ok::<i32, String>(code)
     })();
-    state.finished = Some(now());
+    state.step = None;
+    state.step_started = None;
     let code = if restic::SIGNAL_CANCELLED.load(Ordering::SeqCst) {
         130
     } else {
         result.as_ref().copied().unwrap_or(1)
     };
-    if code == 0 {
-        state.last_success = state.finished;
-    }
+
     state.code = Some(code);
     state.state = match code {
         0 => "success",
@@ -1015,7 +1096,53 @@ fn run_job(id: &str) -> Result<i32, String> {
     if state.message.len() > 2000 {
         state.message = state.message.chars().take(1000).collect();
     }
-    write_json(&state_file, &state)?;
+    let (backup_code, maintenance) = match &backup_result {
+        Some((code, step)) => (Some(*code), step.as_deref()),
+        None => ((code == 130).then_some(code), None),
+    };
+    let mut attempt =
+        backup_history::Attempt::from_result(state.started, true, backup_code, maintenance);
+    state.finished = Some(attempt.finished);
+    if attempt.complete() {
+        state.last_success = state.finished;
+    }
+    attempt.diagnose(&state.message);
+    #[cfg(any(target_os = "macos", windows))]
+    let alert = attempt.needs_alert();
+    let mut warnings = Vec::new();
+    if let Err(error) = backup_history::record(id, &repository, attempt) {
+        warnings.push(format!("Could not save backup history: {error}"));
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        if alert && let Err(error) = notify_failure() {
+            warnings.push(format!("Could not show backup notification: {error}"));
+        }
+        if saved_output.is_some() || !warnings.is_empty() {
+            let mut output = saved_output.unwrap_or_else(|| restic::Output {
+                stdout: String::new(),
+                stderr: state.message.clone(),
+                code,
+                interrupted_maintenance: None,
+                repository_id: None,
+            });
+            for warning in &warnings {
+                output.stderr.push('\n');
+                output.stderr.push_str(warning);
+            }
+            if let Err(error) = write_output(id, &output) {
+                warnings.push(format!("Could not save scheduled output: {error}"));
+            }
+        }
+    }
+    for warning in warnings {
+        eprintln!("{warning}");
+        state.message.push(' ');
+        state.message.push_str(&warning);
+    }
+    if let Err(error) = write_json(&state_file, &state) {
+        eprintln!("Could not save final scheduled status: {error}");
+    }
     println!("{}", state.message);
     Ok(code)
 }
@@ -1145,6 +1272,7 @@ mod tests {
         let job = Job {
             profile,
             schedule: Schedule::default(),
+            calendar_since: None,
             restic_path: "/usr/bin/restic".into(),
         };
         let json = serde_json::to_string(&job).unwrap();
@@ -1225,6 +1353,8 @@ mod tests {
                 &state_path(&profile.id).unwrap(),
                 &RunState {
                     state: "success".into(),
+                    step: None,
+                    step_started: None,
                     started: now(),
                     last_success: None,
                     finished: Some(now()),
@@ -1250,7 +1380,11 @@ mod tests {
             assert!(sync(edited).is_err());
             assert!(!read_job(&profile.id).unwrap().unwrap().schedule.enabled);
             assert!(!home.join("enabled").exists());
+            backup_history::startup_failure(&profile.id, now()).unwrap();
+            let history = root().unwrap().join("backup-history").join(&profile.id);
+            assert!(history.join("startup.json").exists());
             remove(&profile.id).unwrap();
+            assert!(!history.exists());
             assert!(read_job(&profile.id).unwrap().is_none());
             assert!(Path::new(&profile.password_file).exists());
             // A failed first installation leaves no enabled schedule behind.

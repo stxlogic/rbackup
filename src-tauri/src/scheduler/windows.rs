@@ -57,6 +57,7 @@ pub(super) fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), St
     let id = profile.id.clone();
     let path = job_path(&id)?;
     let previous = read_job(&id)?;
+    let calendar_since = calendar_since(previous.as_ref(), &profile, &schedule);
     if !schedule.enabled {
         if previous.as_ref().is_some_and(|job| job.schedule.enabled) {
             stop(&id)?;
@@ -64,6 +65,7 @@ pub(super) fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), St
         return write_json(
             &path,
             &Job {
+                calendar_since,
                 profile,
                 schedule,
                 restic_path: previous.map(|job| job.restic_path).unwrap_or_default(),
@@ -75,6 +77,7 @@ pub(super) fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), St
     validate_backup(&profile)?;
     let executable = app_executable()?;
     let job = Job {
+        calendar_since,
         profile,
         schedule,
         restic_path: resolve_restic()?,
@@ -317,4 +320,23 @@ pub(super) fn watch_cancel(id: &str) -> Result<CancelWatch, String> {
         worker: Some(worker),
         _run_lock: run_lock,
     })
+}
+
+pub(super) fn notify_failure() -> Result<(), String> {
+    powershell(
+        r#"
+        $app = Get-StartApps | Where-Object { $_.AppID -eq 'com.michael.backup-manager' } | Select-Object -First 1
+        if (!$app) { $app = Get-StartApps | Where-Object { $_.Name -eq 'rbackup' } | Select-Object -First 1 }
+        if (!$app) { throw 'The rbackup Start menu shortcut was not found.' }
+        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+        [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+        [Windows.UI.Notifications.ToastTemplateType, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+        $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+        $xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Scheduled backup needs attention</text><text>Open rbackup Logs for details.</text></binding></visual></toast>')
+        $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app.AppID).Show($toast)
+        "#,
+        "",
+        |_| {},
+    ).map(|_| ())
 }

@@ -21,7 +21,7 @@ Use the installed restic executable and existing React/Tauri dependencies. Pass 
 - Guided repository connection setup (scope below).
 - Large repository pagination/streaming for snapshot file listings.
 - Packaging/signing and cross-platform desktop smoke tests.
-- Advanced restic operations: copy, diff, mount, key management, repair and unlock. These need their own workflows, particularly repair/unlock.
+- Advanced restic operations: copy, diff, mount, key management and unlock. Repair and recovery are available from Maintenance with guided confirmations.
 
 Do not describe this first implementation as complete coverage of every restic subcommand or production-ready without the remaining platform testing.
 

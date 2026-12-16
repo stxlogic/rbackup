@@ -122,15 +122,19 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .inner_size(geometry.width, geometry.height)
         .maximized(false)
         .visible(false);
-    #[cfg(target_os = "linux")]
+    let platform_class = if cfg!(target_os = "linux") {
+        "linux-window"
+    } else if cfg!(target_os = "macos") {
+        "macos-window"
+    } else {
+        "windows-window"
+    };
     let builder = builder
         .transparent(true)
         .background_color(tauri::window::Color(0, 0, 0, 0))
-        .initialization_script(
-            "document.addEventListener('DOMContentLoaded', () => {
-                document.documentElement.classList.add('linux-window');
-            }, { once: true });",
-        );
+        .initialization_script(format!(
+            "document.addEventListener('DOMContentLoaded', () => document.documentElement.classList.add('custom-titlebar', '{platform_class}'), {{ once: true }});"
+        ));
     let window = builder.build()?;
     #[cfg(target_os = "linux")]
     {

@@ -57,5 +57,15 @@ test("sorts timestamped entries newest first and keeps their continuation lines"
     ].join("\n"));
 
     assert.match(formatted, /^.*same timestamp\n\n.*rbackup:.*\nSummary\n\n.*older entry\n\nDetails for older entry\n\nUntimestamped header$/);
+    assert.equal(formatOperationOutput("First line\nSecond line", true), "Second line\nFirst line");
     assert.equal(formatOperationOutput("First line\nSecond line"), "Second line\n\nFirst line");
+});
+
+test("scheduled logs separate runs with one blank line", () => {
+    const run = ["Scheduled backup started: Home", "Backup completed."];
+    const service = ["systemd[123]: Starting Restic scheduled backup (home)...", ...run];
+    for (const lines of [run, service]) {
+        const expected = [...lines].reverse().join("\n");
+        assert.equal(formatOperationOutput([...lines, ...lines].join("\n"), true), expected + "\n\n" + expected);
+    }
 });

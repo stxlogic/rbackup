@@ -119,6 +119,17 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         assert.equal(JSON.parse(restic("snapshots")).length, 1);
         await nav("Logs");
         await waitFor("backup summary in Logs", () => execute('return !!document.querySelector(".output-card pre")?.textContent.includes("Summary")'));
+        const historyRows = () => execute(`return Array.from(
+            document.querySelectorAll('[aria-labelledby="backup-history"] .activity'),
+            row => row.textContent
+        )`);
+        await waitFor("manual backup history", async () => (await historyRows()).length);
+        assert.match((await historyRows()).join("\n"), /Manual.*Backup completed/);
+        assert.equal((await historyRows()).length, 1, "dry runs do not enter backup history");
+        await command("/refresh", "POST", {});
+        await nav("Logs");
+        await waitFor("persisted backup history after reload", async () => (await historyRows()).length === 1);
+
 
         await rm(selectedFile);
         await rm(otherFile);

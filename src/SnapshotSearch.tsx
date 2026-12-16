@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { SnapshotEntryIcon, SnapshotEntryMetadata } from "./SnapshotEntryDetails";
 import RestoreSelection from "./RestoreSelection";
+import ThemedSelect from "./ThemedSelect";
 import type { Entry, SearchResult, Snapshot } from "./SnapshotBrowser";
 
 type Scope = "one" | "selected" | "all";
@@ -134,18 +135,15 @@ export default function SnapshotSearch({ snapshots, disabled, search, setSearchi
         }}>
             <fieldset className="workspace" disabled={locked || !!progress}>
                 <div className="form-grid">
-                    <label>Search in<select value={scope} onChange={event => setScope(event.target.value as Scope)}>
-                        <option value="one">One snapshot</option>
-                        <option value="selected">Selected snapshots</option>
-                        <option value="all">All snapshots</option>
-                    </select></label>
-                    <label>Match against<select value={fullPath ? "path" : "name"} onChange={event => setFullPath(event.target.value === "path")}>
-                        <option value="name">File or folder name</option><option value="path">Full path</option>
-                    </select></label>
+                    <label>Search in<ThemedSelect ariaLabel="Search in" value={scope} onChange={value => setScope(value as Scope)} options={[
+                        { value: "one", label: "One snapshot" }, { value: "selected", label: "Selected snapshots" }, { value: "all", label: "All snapshots" },
+                    ]} /></label>
+                    <label>Match against<ThemedSelect ariaLabel="Match against" value={fullPath ? "path" : "name"} onChange={value => setFullPath(value === "path")} options={[
+                        { value: "name", label: "File or folder name" }, { value: "path", label: "Full path" },
+                    ]} /></label>
                 </div>
-                {scope === "one" && <label>Snapshot<select value={single?.id ?? ""} onChange={event => setIds([event.target.value])}>
-                    {snapshots.map(snapshot => <option key={snapshot.id} value={snapshot.id}>{label(snapshot)}</option>)}
-                </select></label>}
+                {scope === "one" && <label>Snapshot<ThemedSelect ariaLabel="Snapshot" value={single?.id ?? ""} onChange={value => setIds([value])}
+                    options={snapshots.map(snapshot => ({ value: snapshot.id, label: label(snapshot) }))} /></label>}
                 {scope === "selected" && <label>Snapshots<select className="snapshot-search-list" multiple size={6} value={ids} onChange={event => setIds(Array.from(event.target.selectedOptions, option => option.value))}>
                     {snapshots.map(snapshot => <option key={snapshot.id} value={snapshot.id}>{label(snapshot)}</option>)}
                 </select></label>}

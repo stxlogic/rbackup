@@ -57,7 +57,7 @@ function newestFirst(lines: string[]): string[] {
     return entries.reverse().sort((a, b) => b.time - a.time).flatMap(entry => entry.lines).concat(leading);
 }
 
-export function formatOperationOutput(raw: string): string {
+export function formatOperationOutput(raw: string, compact = false): string {
     const document = parse(raw);
     if (document !== null && typeof document === "object" && !("message_type" in document)) {
         return fields(document);
@@ -88,5 +88,13 @@ export function formatOperationOutput(raw: string): string {
         }
     }
     flushProgress();
-    return blocks.join("\n\n");
+    if (!compact) return blocks.join("\n\n");
+    // In newest-first output the service start closes each run. Plain logs
+    // only have the runner's own start message.
+    const serviceStart = /systemd\[\d+\]: Starting .*Restic scheduled backup/i;
+    const boundary = blocks.some(block => serviceStart.test(block))
+        ? serviceStart : /(?:^|: )Scheduled backup started:/;
+    return blocks.map((block, index) =>
+        index < blocks.length - 1 && boundary.test(block) ? block + "\n" : block
+    ).join("\n");
 }

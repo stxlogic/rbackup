@@ -134,6 +134,7 @@ pub(super) fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), St
     let id = profile.id.clone();
     let path = agent_path(&id)?;
     let old = read_job(&id)?;
+    let calendar_since = calendar_since(old.as_ref(), &profile, &schedule);
     let (definition, restic_path) = if schedule.enabled {
         validate_backup(&profile)?;
         (
@@ -158,6 +159,7 @@ pub(super) fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), St
         return Err("Wait for the scheduled backup to finish before changing its schedule.".into());
     }
     let job = Job {
+        calendar_since,
         profile,
         schedule,
         restic_path,
@@ -318,5 +320,17 @@ mod tests {
         assert!(definition.contains("<key>Weekday</key><integer>0</integer>"));
         assert!(running("service = {\n\tpid = 123\n}"));
         assert!(!running("service = {\n\t\tpid = 123\n}"));
+    }
+}
+
+pub(super) fn notify_failure() -> Result<(), String> {
+    let status = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", r#"display notification "Open rbackup Logs for details." with title "Scheduled backup needs attention""#])
+        .status()
+        .map_err(|error| error.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("osascript exited with {status}."))
     }
 }

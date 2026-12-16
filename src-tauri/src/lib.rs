@@ -1,6 +1,8 @@
 use tauri::Manager;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod backup_history;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod coordination;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod health;
@@ -102,29 +104,73 @@ async fn run_restic(request: restic::Request) -> Result<restic::Output, String> 
 async fn run_backup(
     mut request: restic::Request,
     on_step: tauri::ipc::Channel<String>,
+    profile_id: String,
 ) -> Result<restic::Output, String> {
     if request.operation != "backup" {
         return Err("Expected a backup request.".into());
     }
     request.verify_new_snapshot = true;
     tauri::async_runtime::spawn_blocking(move || {
-        restic::execute_with_updates(
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let (started, repository, dry_run) = (
+            scheduler::now(),
+            request.repository.clone(),
+            request.dry_run,
+        );
+        let mut result = restic::execute_with_updates(
             request,
             None,
             Some(Box::new(move |step| {
-                let name = if step.operation == "check_snapshot" {
-                    "verify_snapshot_data"
-                } else if step.operation == "check" && step.read_data {
-                    "check_data"
-                } else {
-                    &step.operation
-                };
-                let _ = on_step.send(name.to_owned());
+                let _ = on_step.send(restic::backup_step(step).to_owned());
             })),
-        )
+        );
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if !dry_run {
+            let attempt = backup_history::Attempt::manual(started, &result);
+            if let Err(error) = backup_history::record(&profile_id, &repository, attempt) {
+                let warning = format!("Could not save backup history: {error}");
+                match &mut result {
+                    Ok(output) => {
+                        output.stderr.push('\n');
+                        output.stderr.push_str(&warning);
+                    }
+                    Err(message) => {
+                        message.push('\n');
+                        message.push_str(&warning);
+                    }
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        let _ = profile_id;
+        result
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn backup_history(
+    profile_id: String,
+    repository: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    return tauri::async_runtime::spawn_blocking(move || {
+        let history = backup_history::read(&profile_id, &repository)?;
+        let calendar = scheduler::history_calendar(&profile_id, &repository);
+        Ok(serde_json::json!({
+            "history": history,
+            "calendarUnavailable": calendar.is_err(),
+            "calendar": calendar.ok().flatten(),
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = (profile_id, repository);
+        Err("Backup history is available on desktop.".into())
+    }
 }
 
 #[tauri::command]
@@ -294,6 +340,7 @@ pub fn run() {
             snapshot_mount_entries,
             run_restic,
             run_backup,
+            backup_history,
             repository_health,
             search_restic,
             create_password_file,

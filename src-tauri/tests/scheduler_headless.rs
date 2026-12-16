@@ -176,6 +176,24 @@ exit 2
     assert_eq!(state["state"], "incomplete");
     assert_eq!(state["code"], 3);
     assert_eq!(state["message"], "lost+found: permission denied");
+    let directory = fixture.root().join("backup-history/maintenance");
+    let path = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .expect("scheduled attempts have a history file");
+    let data = fs::read_to_string(path).unwrap();
+    assert!(!data.contains("lost+found"));
+    assert!(!data.contains("test-only-password"));
+    let history: Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(history["attempts"].as_array().unwrap().len(), 3);
+    assert_eq!(history["attempts"][0]["outcome"], "incomplete");
+    assert_eq!(history["attempts"][0]["diagnostic"], "Access denied");
+    assert_eq!(state["lastSuccess"], history["lastSuccess"]);
+    assert_eq!(history["attempts"][1]["outcome"], "maintenanceFailed");
+    assert_eq!(history["attempts"][1]["maintenance"], "check");
+    assert_eq!(history["attempts"][2]["outcome"], "success");
+    assert_eq!(history["lastSuccess"], history["attempts"][1]["finished"]);
 }
 
 #[test]
@@ -223,6 +241,9 @@ fn serializes_separate_runners_and_cancels_running_child() {
         .trim()
         .parse()
         .unwrap();
+    let running = fixture.state("first").unwrap();
+    assert_eq!(running["step"], "backup");
+    assert!(running["stepStarted"].as_u64().unwrap() >= running["started"].as_u64().unwrap());
     let mut second = fixture.command("second").spawn().unwrap();
     fixture.wait_state("second", "waiting");
     assert!(second.try_wait().unwrap().is_none());
@@ -230,6 +251,7 @@ fn serializes_separate_runners_and_cancels_running_child() {
     assert_eq!(wait(&mut first), 130);
     assert_eq!(wait(&mut second), 0);
     assert_eq!(fixture.state("first").unwrap()["state"], "cancelled");
+    assert!(fixture.state("first").unwrap()["step"].is_null());
     assert_eq!(fixture.state("second").unwrap()["state"], "success");
     // SAFETY: signal zero only checks whether a process exists.
     assert_eq!(
@@ -249,6 +271,11 @@ fn rejects_disabled_invalid_and_unreadable_credentials_without_a_gui() {
     fixture.configure("disabled", Path::new("/usr/bin/true"), false);
     assert_eq!(wait(&mut fixture.command("disabled").spawn().unwrap()), 1);
     assert_eq!(wait(&mut fixture.command("../bad").spawn().unwrap()), 1);
+    fs::write(fixture.root().join("schedules/broken.json"), "{").unwrap();
+    assert_eq!(wait(&mut fixture.command("broken").spawn().unwrap()), 1);
+    let startup = fixture.root().join("backup-history/broken/startup.json");
+    let history: Value = serde_json::from_slice(&fs::read(startup).unwrap()).unwrap();
+    assert_eq!(history["attempts"][0]["outcome"], "failed");
     fixture.configure("missing-password", Path::new("/usr/bin/true"), true);
     fs::remove_file(fixture.home.join("password")).unwrap();
     assert_eq!(

@@ -36,6 +36,8 @@ pub struct Profile {
     pub no_password: bool,
     #[serde(default)]
     pub managed_password: bool,
+    #[serde(default)]
+    pub read_only: bool,
     pub sources: String,
     pub excludes: String,
     pub tags: String,
@@ -383,7 +385,7 @@ fn split(value: &str) -> Vec<String> {
         .collect()
 }
 fn request(profile: &Profile) -> Result<restic::Request, String> {
-    serde_json::from_value(serde_json::json!({"repository": profile.repository, "password":"", "passwordFile":profile.password_file, "noPassword":profile.no_password, "managedPassword":profile.managed_password,
+    serde_json::from_value(serde_json::json!({"repository": profile.repository, "password":"", "passwordFile":profile.password_file, "noPassword":profile.no_password, "managedPassword":profile.managed_password, "readOnly":profile.read_only,
         "operation":"backup", "paths":split(&profile.sources), "excludes":split(&profile.excludes), "tags":split(&profile.tags), "maintenance":profile.maintenance})).map_err(|e| e.to_string())
 }
 fn validate_backup(profile: &Profile) -> Result<(), String> {
@@ -1198,6 +1200,18 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_backup_obeys_repository_read_only_setting() {
+        let sources = std::env::temp_dir().to_str().unwrap().to_owned();
+        let profile: Profile = serde_json::from_value(serde_json::json!({
+            "id": "test", "name": "Read only", "repository": "sftp:test:/backup",
+            "passwordFile": "", "noPassword": true, "readOnly": true,
+            "sources": sources, "excludes": "", "tags": ""
+        })).unwrap();
+        assert!(request(&profile).unwrap().read_only);
+        assert!(validate_backup(&profile).unwrap_err().contains("read-only mode"));
+    }
+
+    #[test]
     fn validates_calendar_and_quotes_unit_arguments() {
         let mut schedule = Schedule::default();
         assert_eq!(calendar(&schedule).unwrap(), "*-*-* 03:00:00");
@@ -1295,6 +1309,7 @@ mod tests {
                 password_file: home.join("password").to_str().unwrap().into(),
                 no_password: false,
                 managed_password: false,
+                read_only: false,
                 sources: home.join("source").to_str().unwrap().into(),
                 excludes: "*.tmp".into(),
                 maintenance: None,

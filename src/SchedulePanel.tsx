@@ -120,7 +120,8 @@ export default function SchedulePanel({ profile, busy, beforeSave, showLogs, ope
             <span className={`status-indicator result-${scheduleTone}`} role="status">{scheduleState}</span>
         </div>
         {status && !status.available && status.reason && <p>{status.reason}</p>}
-        <fieldset className="workspace" disabled={!loaded || !status?.available || busy || cancelling}>
+        {profile.readOnly && <p>Read-only mode is enabled. Scheduled backups are disabled for this repository.</p>}
+        <fieldset className="workspace" disabled={profile.readOnly || !loaded || !status?.available || busy || cancelling}>
             <label className="checkbox"><input type="checkbox" role="switch" checked={schedule.enabled} aria-describedby={passwordWarningVisible ? "schedule-password-hint" : undefined} disabled={!schedule.enabled && schedule.frequency === "weekly" && !schedule.weekdays.length} onChange={e => toggleSchedule(e.target.checked)} />Enable scheduled backups</label>
             {passwordWarningVisible && <p id="schedule-password-hint" className="banner" role="alert">Open <strong>Repository</strong> and test the connection before enabling scheduled backups.</p>}
             <div className="form-grid"><label>Frequency<ThemedSelect ariaLabel="Schedule frequency" value={schedule.frequency} onChange={value => save({ ...schedule, frequency: value as Schedule["frequency"], weekdays: schedule.weekdays.length ? schedule.weekdays : [0] })} options={[{ value: "daily", label: "Daily" }, { value: "weekly", label: "Weekly" }]} /></label><label>Local time<input type="time" required value={timeDraft ?? schedule.time}

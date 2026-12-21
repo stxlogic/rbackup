@@ -144,7 +144,22 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     if r.repository.trim().is_empty() {
         return Err("Repository location is required.".into());
     }
-    if r.read_only && matches!(r.operation.as_str(), "init" | "backup" | "unlock" | "forget" | "forget_snapshot" | "prune") {
+    if r.read_only
+        && matches!(
+            r.operation.as_str(),
+            "init"
+                | "backup"
+                | "unlock"
+                | "forget"
+                | "forget_snapshot"
+                | "prune"
+                | "repair_index"
+                | "repair_index_all"
+                | "repair_packs"
+                | "repair_snapshots"
+                | "recover"
+        )
+    {
         return Err("This repository is open in read-only mode. Change the Repository setting to allow writes.".into());
     }
     let has_credential = !r.password.is_empty() || !r.password_file.trim().is_empty();
@@ -1686,6 +1701,32 @@ mod tests {
         r.keep_last = u32::MAX;
         assert!(arguments(&r).is_err());
     }
+
+    #[test]
+    fn read_only_rejects_every_repository_write_operation() {
+        let mut r = request(Path::new("/tmp/test"), "snapshots");
+        r.read_only = true;
+        for operation in [
+            "init",
+            "backup",
+            "unlock",
+            "forget",
+            "forget_snapshot",
+            "prune",
+            "repair_index",
+            "repair_index_all",
+            "repair_packs",
+            "repair_snapshots",
+            "recover",
+        ] {
+            r.operation = operation.into();
+            assert!(arguments(&r).is_err(), "{operation} must be rejected");
+        }
+        r.operation = "snapshots".into();
+        let args = arguments(&r).unwrap();
+        assert!(args.iter().any(|arg| arg == "--no-lock"));
+    }
+
     #[test]
     fn snapshot_deletion_requires_confirmation_and_a_full_id() {
         let mut r = request(Path::new("/tmp/test"), "forget_snapshot");

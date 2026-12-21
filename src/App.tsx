@@ -442,7 +442,7 @@ function App() {
     /** Persist one field and invalidate loaded data when the location changes. */
     function update<K extends keyof Profile>(key: K, value: Profile[K]) { save(profiles.map(p => p.id === active ? { ...p, [key]: value } : p)); if (key === "repository" || key === "passwordFile") { setFeedbackTarget(undefined); setConnected(false); setSnapshots([]); setSelected(""); setSnapshotView("history"); setPreview(""); } }
     function invokeRestic(operation: string, extra: Record<string, unknown> = {}, onMatches?: Channel<Entry[]>, onStep?: Channel<BackupStep>) {
-        return invoke<Result>(onMatches ? "search_restic" : onStep ? "run_backup" : "run_restic", { onMatches, onStep, profileId: profile.id, request: { repository: profile.repository, ...credentials, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
+        return invoke<Result>(onMatches ? "search_restic" : onStep ? "run_backup" : "run_restic", { onMatches, onStep, profileId: profile.id, request: { repository: profile.repository, ...credentials, readOnly: profile.readOnly ?? false, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
     }
     /** Run and record one operation, reloading snapshots after a backup or prune. */
     async function run(operation: string, extra: Record<string, unknown> = {}, throwErrors = false) {
@@ -1080,6 +1080,7 @@ function App() {
                 {actionFeedback("browse")}
                 {!!profile.repository.trim() && !locationMatchesType && <p>Enter a repository location that matches the selected type.</p>}
                 <label>Repository password<input className="repository-password" type="password" autoComplete="off" placeholder={availablePassword ? "••••••••" : undefined} value={password} onChange={e => { setPassword(e.target.value); setFeedbackTarget(undefined); setPreview(""); }} /></label>
+                <label className="checkbox"><input type="checkbox" role="switch" checked={profile.readOnly ?? false} onChange={e => update("readOnly", e.target.checked)} /> Open repository in read-only mode</label>
                 <p>{availablePassword ? "Your saved password is used when this field is blank." : "Leave blank for a repository without a password."}</p>
                 <p>Use an absolute local path or a Restic backend URL. Remote storage credentials are inherited from the app’s environment.</p>
                 <div className="actions"><button className="primary" disabled={!locationMatchesType || !profile.repository.trim()} onClick={() => void refresh()}>Connect repository</button>

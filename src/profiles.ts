@@ -8,6 +8,7 @@ export type Profile = {
   passwordFile: string;
   noPassword?: boolean;
   managedPassword?: boolean;
+  readOnly?: boolean;
   sources: string;
   excludes: string;
   tags: string;

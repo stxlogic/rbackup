@@ -46,6 +46,8 @@ pub struct Request {
     pub no_password: bool,
     #[serde(default)]
     pub managed_password: bool,
+    #[serde(default)]
+    pub read_only: bool,
     pub operation: String,
     #[serde(skip)]
     pub verify_new_snapshot: bool,
@@ -142,6 +144,9 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     if r.repository.trim().is_empty() {
         return Err("Repository location is required.".into());
     }
+    if r.read_only && matches!(r.operation.as_str(), "init" | "backup" | "unlock" | "forget" | "forget_snapshot" | "prune") {
+        return Err("This repository is open in read-only mode. Change the Repository setting to allow writes.".into());
+    }
     let has_credential = !r.password.is_empty() || !r.password_file.trim().is_empty();
     if r.no_password && has_credential {
         return Err("No-password mode cannot be combined with a repository password.".into());
@@ -153,7 +158,7 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
     if r.no_password {
         a.push("--insecure-no-password".into());
     }
-    if matches!(r.operation.as_str(), "probe" | "repository_config" | "search_snapshot") {
+    if r.read_only || matches!(r.operation.as_str(), "probe" | "repository_config" | "search_snapshot") {
         a.push("--no-lock".into());
     }
     if r.managed_password && r.password_file.is_empty() {
@@ -726,7 +731,7 @@ fn execute_cancellable(
             maintenance.push(step);
         }
     }
-    if !matches!(
+    if !r.read_only && !matches!(
         r.operation.as_str(),
         "init" | "version" | "unlock" | "ls" | "probe"
     ) {

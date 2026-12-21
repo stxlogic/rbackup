@@ -323,6 +323,23 @@ async fn browse_repository(window: tauri::Window) -> Result<Option<String>, Stri
     }
 }
 
+/// Pick a local folder to receive restored files.
+#[tauri::command]
+async fn browse_restore_target(window: tauri::Window) -> Result<Option<String>, String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        tauri::async_runtime::spawn_blocking(move || {
+            window.dialog().file().set_parent(&window).set_title("Choose a restore destination")
+                .blocking_pick_folder().map(|folder| folder.into_path().map_err(|e| e.to_string())?
+                    .into_os_string().into_string().map_err(|_| "The selected folder path is not valid UTF-8.".to_string()))
+                .transpose()
+        }).await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(desktop))]
+    { let _ = window; Err("Folder picking is available in the desktop app.".into()) }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Initialize Tauri, register the opener plugin and run_restic command, then enter the application event loop. Panics if the Tauri application cannot run.
 pub fn run() {
@@ -346,6 +363,7 @@ pub fn run() {
             create_password_file,
             remove_password_files,
             browse_repository,
+            browse_restore_target,
             cancel_restic,
             scheduler_action
         ])

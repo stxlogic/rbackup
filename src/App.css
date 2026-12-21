@@ -1720,6 +1720,9 @@ body {
     margin-top: 12px;
 }
 
+.restore-destination { display: flex; align-items: end; gap: 8px; }
+.restore-destination label { flex: 1; min-width: 0; }
+
 .snapshot-browser>.result-error {
     padding: 0 24px;
     white-space: pre-wrap;

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 export default function RestoreSelection({ selection, disabled, restoring, setRestoring, restore, cancel, cancelling, cancelError, clear, waiting }: {
     selection: ReadonlySet<string>;
@@ -18,6 +19,13 @@ export default function RestoreSelection({ selection, disabled, restoring, setRe
     const locked = disabled || restoring;
     const canRestore = !locked && !!selection.size && !!target.trim();
 
+    async function browse() {
+        try {
+            const folder = await invoke<string | null>("browse_restore_target");
+            if (folder !== null) { setTarget(folder); setResult(undefined); }
+        } catch (error) { setResult({ selection, error: `Could not choose a restore destination: ${String(error)}` }); }
+    }
+
     async function submit() {
         if (!canRestore) return;
         setRestoring(true);
@@ -34,8 +42,9 @@ export default function RestoreSelection({ selection, disabled, restoring, setRe
 
     return <section className="browser-restore" aria-label="Restore selection">
         <div className="restore-actions">
-            <label>Restore destination<input value={target} disabled={locked}
+            <div className="restore-destination"><label>Restore destination<input value={target} disabled={locked}
                 onChange={event => { setTarget(event.target.value); setResult(undefined); }} placeholder="/home/you/Recovered" /></label>
+                <button type="button" disabled={locked} onClick={() => void browse()}>Choose folder</button></div>
             <button type="button" className="primary" disabled={!canRestore} onClick={() => void submit()}>Restore selected</button>
             {(restoring || feedback) && <div className={`status visible action-feedback status-${restoring ? "progress" : feedback?.error ? "error" : "success"}`}>
                 <span role={feedback?.error ? "alert" : "status"}>{restoring

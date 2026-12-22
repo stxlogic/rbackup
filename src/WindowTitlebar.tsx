@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { ReactNode } from "react";
 
-export default function WindowTitlebar() {
+export default function WindowTitlebar({ children }: { children?: ReactNode }) {
     const window = getCurrentWindow();
     const controls = <>
         <button type="button" aria-label="Minimize window" onClick={() => void window.minimize()}>
@@ -17,6 +18,7 @@ export default function WindowTitlebar() {
 
     return <div className="window-titlebar">
         <div className="titlebar-controls titlebar-controls-leading">{controls}</div>
+        <div className="titlebar-app-controls">{children}</div>
         <div className="titlebar-drag" data-tauri-drag-region
             onMouseDown={event => {
                 if (event.button === 0 && event.detail === 1) {

@@ -1,6 +1,6 @@
 import WindowTitlebar from "./WindowTitlebar";
 import { backupOutcomes, backupOverdue, type BackupHistory } from "./backupHistory";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { getTauriVersion } from "@tauri-apps/api/app";
 import "./App.css";
@@ -82,12 +82,13 @@ const themes = { system: "System", light: "Light", dark: "Dark", charcoal: "Slat
 type Theme = keyof typeof themes;
 
 function ThemePicker({ theme, onChange }: { theme: Theme; onChange: (value: Theme) => void }) {
+    const menuId = useId();
     const trigger = useRef<HTMLButtonElement>(null);
     const menu = useRef<HTMLDivElement>(null);
 
     return <div className="theme-picker">
         <button ref={trigger} className="theme-trigger" type="button" aria-label="Theme" title={`Theme: ${themes[theme]}`}
-            aria-haspopup="menu" popoverTarget="theme-menu"
+            aria-haspopup="menu" popoverTarget={menuId}
             onKeyDown={event => {
                 if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                     event.preventDefault();
@@ -100,7 +101,7 @@ function ThemePicker({ theme, onChange }: { theme: Theme; onChange: (value: Them
                 <circle cx="12" cy="12" r="3.5" />
             </svg>
         </button>
-        <div ref={menu} id="theme-menu" className="theme-menu" popover="auto" role="menu" aria-label="Theme"
+        <div ref={menu} id={menuId} className="theme-menu" popover="auto" role="menu" aria-label="Theme"
             onToggle={event => {
                 const panel = event.currentTarget;
                 if (!panel.matches(":popover-open") || !trigger.current) return;
@@ -863,6 +864,19 @@ function App() {
         onCheck: (readData: boolean) => void run("check", { readData }),
     };
     const toggleLabel = compactSidebar ? "Expand sidebar" : "Collapse sidebar";
+    const repositoryControls = <div className="header-controls">
+        <div className="header-repository">
+            <ThemedSelect className="repository-select" ariaLabel="Active repository" disabled={!!busy || listing || searching || mountBusy} value={active}
+                options={profiles.map(item => ({ value: item.id, label: item.name }))}
+                onChange={id => { reset(); setActive(id); }} />
+            <button className="primary" type="button" disabled={!!busy || listing || searching || mountBusy} onClick={addProfile}>+ New repository</button>
+        </div>
+        {desktop && <div className="titlebar-inline-drag" data-tauri-drag-region />}
+        <span role="status" className={`profile-connection status-indicator result-${busy === "repository connection" ? "progress" : connected ? "success" : "warning"}`}>
+            {busy === "repository connection" ? "Connecting…" : connected ? "Repository Connected" : "Not connected"}
+        </span>
+        <ThemePicker theme={theme} onChange={setTheme} />
+    </div>;
     const sidebarContents = (mobile = false) => {
         const compact = !mobile && compactSidebar;
         return <>
@@ -911,7 +925,7 @@ function App() {
         </>;
     };
     return <>
-        {desktop && <WindowTitlebar />}
+        {desktop && <WindowTitlebar>{repositoryControls}</WindowTitlebar>}
         <div className={compactSidebar ? "app-shell compact-sidebar" : "app-shell"}>
         <aside className="sidebar desktop-sidebar">{sidebarContents()}</aside>
         <dialog ref={mobileMenu} id="mobile-navigation" className="mobile-menu" aria-label="Main navigation"
@@ -922,25 +936,14 @@ function App() {
             </aside>
         </dialog>
         <main>
-            <header>
-                <div className="header-controls">
-                    <button className="menu-toggle" aria-label="Open navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded={menuOpen}
-                        onClick={() => { mobileMenu.current?.showModal(); setMenuOpen(true); }}>
-                        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                            <path d="M4 6h16M4 12h16M4 18h16" />
-                        </svg>
-                    </button>
-                    <div className="header-repository">
-                        <ThemedSelect className="repository-select" ariaLabel="Active repository" disabled={!!busy || listing || searching || mountBusy} value={active}
-                            options={profiles.map(item => ({ value: item.id, label: item.name }))}
-                            onChange={id => { reset(); setActive(id); }} />
-                        <button className="primary" type="button" disabled={!!busy || listing || searching || mountBusy} onClick={addProfile}>+ New repository</button>
-                    </div>
-                    <span role="status" className={`profile-connection status-indicator result-${busy === "repository connection" ? "progress" : connected ? "success" : "warning"}`}>
-                        {busy === "repository connection" ? "Connecting…" : connected ? "Repository Connected" : "Not connected"}
-                    </span>
-                    <ThemePicker theme={theme} onChange={setTheme} />
-                </div>
+            <header className="workspace-header">
+                <button className="menu-toggle" aria-label="Open navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded={menuOpen}
+                    onClick={() => { mobileMenu.current?.showModal(); setMenuOpen(true); }}>
+                    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                        <path d="M4 6h16M4 12h16M4 18h16" />
+                    </svg>
+                </button>
+                {repositoryControls}
             </header>
             <div className={`main-content${tab === "Snapshots" ? (snapshotView === "browser" ? " snapshot-browser-view" : " snapshot-history-view") : ""}`} ref={mainContent} role="region" aria-label="Workspace content" tabIndex={0}>
             <div className="page-heading"><div>

@@ -5,6 +5,9 @@
 :root {
     --primary-blue: #315bc9;
     --workspace-background: #f5f7fb;
+    --sidebar-background: #142139;
+    --sidebar-layout-width: 235px;
+    --content-gutter: 42px;
     font-family: 'DM Sans Variable', system-ui, sans-serif;
     color: #202c40;
     background: var(--workspace-background);
@@ -95,9 +98,9 @@ summary:focus-visible {
 }
 
 .sidebar {
-    width: 235px;
+    width: var(--sidebar-layout-width);
     flex-shrink: 0;
-    background: #142139;
+    background: var(--sidebar-background);
     color: #dbdbdb;
     padding: 32px 20px;
     display: flex;
@@ -172,7 +175,7 @@ summary:focus-visible {
 
 @media (width > 720px) {
     .compact-sidebar .desktop-sidebar {
-        width: 64px;
+        width: var(--sidebar-layout-width);
         padding-inline: 12px;
     }
 
@@ -187,8 +190,8 @@ summary:focus-visible {
     }
 
     .compact-sidebar > main {
-        margin-left: 64px;
-        width: calc(100% - 64px);
+        margin-left: var(--sidebar-layout-width);
+        width: calc(100% - var(--sidebar-layout-width));
     }
 }
 
@@ -239,8 +242,8 @@ summary:focus-visible {
 }
 
 main {
-    margin-left: 235px;
-    width: calc(100% - 235px);
+    margin-left: var(--sidebar-layout-width);
+    width: calc(100% - var(--sidebar-layout-width));
     padding: 0 42px;
     max-width: 1800px
 }
@@ -760,6 +763,11 @@ footer {
 }
 
 @media(max-width:1050px) {
+    :root {
+        --sidebar-layout-width: 195px;
+        --content-gutter: 24px;
+    }
+
     main {
         padding: 0 24px
     }
@@ -941,7 +949,7 @@ button:focus-visible {
     padding: 5px;
     background: var(--panel, white);
     border: 1px solid var(--line, #dfe6ef);
-    color: inherit;
+    color: var(--ink, #202c40);
     box-shadow: 0 8px 28px #0002, 0 2px 5px #0001;
 }
 
@@ -1025,12 +1033,12 @@ button:focus-visible {
     --switch-color: var(--primary-blue);
     --primary-hover: #3b75b6;
     --primary-border: #5083bd;
+    --sidebar-background: #212121;
     --nav-hover: #494949;
     --button-hover: #444;
     --hover-border: #9b9b9b;
 }
 
-:root[data-theme="dark"] .sidebar { background: #212121; }
 :root[data-theme="dark"] .sidebar .nav-item:not(:hover, .active) { color: #cbcbcb; }
 :root[data-theme="dark"] .sidebar .nav-item.active {
     background: #294d76;
@@ -1048,13 +1056,13 @@ button:focus-visible {
     --muted: #93a3b8;
     --link: #65a5f5;
     --primary-blue: #2d6098;
+    --sidebar-background: #192028;
     --primary-hover: #326ca9;
     --primary-border: #508ac9;
     --nav-hover: #202b37;
 }
 
 :root[data-theme="charcoal"] .sidebar {
-    background: #192028;
     color: var(--ink);
 }
 
@@ -1594,8 +1602,8 @@ body {
 }
 
 .app-shell>main {
-    --workspace-left: 42px;
-    --workspace-right: 42px;
+    --workspace-left: var(--content-gutter);
+    --workspace-right: var(--content-gutter);
     display: flex;
     flex-direction: column;
     height: 100dvh;
@@ -1633,13 +1641,6 @@ body {
 .main-content:focus-visible {
     outline: 2px solid currentColor;
     outline-offset: -2px;
-}
-
-@media (max-width: 1050px) {
-    .app-shell>main {
-        --workspace-left: 24px;
-        --workspace-right: 24px;
-    }
 }
 
 /* A dedicated, keyboard-accessible snapshot workspace, separate from history. */
@@ -2733,19 +2734,142 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 
 .custom-titlebar .app-shell {
-    min-height: calc(100dvh - 42px);
+    min-height: calc(100dvh - 48px);
 }
 
 .custom-titlebar .app-shell > main {
-    height: calc(100dvh - 42px);
+    height: calc(100dvh - 48px);
 }
 
 .custom-titlebar .desktop-sidebar {
-    top: 42px;
+    top: 0;
+}
+
+.custom-titlebar .window-titlebar {
+    margin-left: var(--sidebar-layout-width);
+    width: calc(100% - var(--sidebar-layout-width));
+    height: 48px;
+    padding-left: 0;
+    background: var(--sidebar-background);
+    color: #e4e8ed;
+}
+
+.titlebar-app-controls {
+    display: flex;
+    flex: 1;
+    height: 100%;
+    min-width: 0;
+}
+
+.window-titlebar .header-controls {
+    flex: 1;
+    gap: 10px;
+    width: 100%;
+    padding-inline: var(--content-gutter) 12px;
+}
+
+.window-titlebar .header-repository {
+    flex: 0 1 400px;
+    grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.custom-titlebar .titlebar-drag {
+    flex: 0 0 0;
+}
+
+.titlebar-inline-drag {
+    flex: 1;
+    align-self: stretch;
+    min-width: 28px;
+}
+
+.window-titlebar .header-repository .themed-select-trigger,
+.window-titlebar .header-repository > button {
+    height: 34px;
+    min-height: 34px;
+}
+
+.window-titlebar .profile-connection {
+    padding: 8px 12px;
+    margin-left: auto;
+    color: #82c49b;
+    background: transparent;
+}
+
+.window-titlebar .profile-connection.result-warning {
+    color: #d2ad70;
+}
+
+.window-titlebar .theme-picker {
+    border-left: 1px solid #2b2e31;
+    border-radius: 0;
+    width: 48px;
+    height: 36px;
+}
+
+.window-titlebar .theme-picker .theme-trigger {
+    color: #d4d9df;
+    background: transparent;
+}
+
+.window-titlebar .theme-picker .theme-trigger:is(:hover, :focus-visible),
+.window-titlebar .theme-picker:has(:popover-open) .theme-trigger {
+    background: #ffffff18;
+}
+
+.custom-titlebar .app-shell > main > .workspace-header {
+    display: none;
+}
+
+.custom-titlebar .workspace-header .header-controls {
+    display: none;
+}
+
+.workspace-header .titlebar-inline-drag {
+    display: none;
+}
+
+@media (width > 720px) {
+    :root:has(.compact-sidebar) {
+        --sidebar-layout-width: 64px;
+    }
+
+    .custom-titlebar .window-titlebar {
+        margin-left: var(--sidebar-layout-width);
+        width: calc(100% - var(--sidebar-layout-width));
+    }
 }
 
 @media (max-width: 720px) {
     .custom-titlebar .desktop-sidebar {
         top: 0;
+    }
+
+    .custom-titlebar .window-titlebar {
+        margin-left: 0;
+        width: 100%;
+        padding-left: 0;
+    }
+
+    .custom-titlebar .titlebar-app-controls {
+        display: none;
+    }
+
+    .custom-titlebar .titlebar-drag {
+        flex: 1;
+    }
+
+    .custom-titlebar .app-shell > main > .workspace-header {
+        display: flex;
+        margin: 0;
+        min-height: 56px;
+        justify-content: flex-start;
+        padding-block: 6px;
+    }
+
+    .custom-titlebar .workspace-header .header-controls {
+        display: flex;
+        flex-wrap: wrap;
+        margin: 0;
     }
 }

@@ -2,7 +2,7 @@
 
 rbackup is a desktop app for [Restic](https://restic.net/) on Linux, Windows, and macOS. Use it to preview, run, and schedule backups, search and restore snapshots, and check repository health.
 
-![rbackup in dark mode showing the backup workflow and repository health controls](docs/images/screenshot.png)
+![rbackup’s Backup overview in light mode showing snapshot statistics, the backup workflow, and repository health](docs/images/screenshot.png)
 
 ## Get started
 

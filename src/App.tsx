@@ -350,20 +350,24 @@ function App() {
 
     const synchronizedProfiles = useRef(new Map<string, string>());
     const synchronization = useRef<Promise<void>>(Promise.resolve());
-    const [scheduleSyncError, setScheduleSyncError] = useState("");
+    const [scheduleSyncErrors, setScheduleSyncErrors] = useState(new Map<string, string>());
+    const scheduleSyncError = scheduleSyncErrors.get(repositoryKey);
     /** Serialize profile snapshot updates so background backups use the latest saved settings. */
     function syncProfiles(current: Profile[]) {
         synchronization.current = synchronization.current.then(async () => {
-            let failure = "";
+            const failures = new Map<string, string>();
             for (const item of current) {
                 const serialized = JSON.stringify(item);
                 if (synchronizedProfiles.current.get(item.id) === serialized) continue;
                 try {
                     await schedulerAction("sync", item.id, item);
                     synchronizedProfiles.current.set(item.id, serialized);
-                } catch (error) { failure = String(error); }
+                } catch (error) {
+                    synchronizedProfiles.current.delete(item.id);
+                    failures.set(JSON.stringify([item.id, item.repository]), String(error));
+                }
             }
-            setScheduleSyncError(failure);
+            setScheduleSyncErrors(failures);
         });
         return synchronization.current;
     }

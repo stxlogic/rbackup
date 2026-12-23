@@ -2498,7 +2498,7 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 .snapshot-browser-page { flex: 1; min-height: 0; }
 
-:root { --snapshot-files-min-height: clamp(100px, 42vh, 360px); }
+:root { --snapshot-files-min-height: clamp(100px, 100dvh - 520px, 360px); }
 
 .snapshot-browser-page .browser-files {
     min-height: var(--snapshot-files-min-height);
@@ -2781,6 +2781,13 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 .window-titlebar .header-repository {
     flex: 0 1 400px;
     grid-template-columns: minmax(0, 1fr) auto;
+}
+
+@media (720px < width <= 880px) {
+    .window-titlebar .repository-word { display: none; }
+    .window-titlebar .header-controls { gap: 6px; padding-right: 4px; }
+    .window-titlebar .profile-connection { padding-inline: 0; }
+    .window-titlebar .theme-picker { width: 36px; }
 }
 
 .custom-titlebar .titlebar-drag {

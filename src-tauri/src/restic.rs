@@ -192,6 +192,7 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
         ]);
     }
     let command = match r.operation.as_str() {
+        "repair_index" | "repair_index_all" | "repair_packs" | "repair_snapshots" => "repair",
         "forget_snapshot" => "forget",
         "check_snapshot" => "check",
         "verify_snapshot_data" => "dump",
@@ -371,25 +372,24 @@ pub fn arguments(r: &Request) -> Result<Vec<String>, String> {
                 return Err("Type PRUNE to reclaim unused data.".into());
             }
         }
-        "repair_index" => a.extend(["repair".into(), "index".into()]),
-        "repair_index_all" => a.extend(["repair".into(), "index".into(), "--read-all-packs".into()]),
+        "repair_index" => a.push("index".into()),
+        "repair_index_all" => a.extend(["index".into(), "--read-all-packs".into()]),
         "repair_packs" => {
             if r.pack_ids.is_empty() || r.pack_ids.iter().any(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit())) {
                 return Err("Select one or more valid full pack IDs from an integrity check.".into());
             }
-            a.extend(["repair".into(), "packs".into()]);
+            a.push("packs".into());
             a.extend(r.pack_ids.iter().cloned());
             if r.confirmation != "REPAIR PACKS" { return Err("Type REPAIR PACKS to salvage and remove the selected damaged pack files.".into()); }
         }
         "repair_snapshots" => {
-            a.extend(["repair".into(), "snapshots".into()]);
+            a.push("snapshots".into());
             a.push("--forget".into());
             if r.dry_run { a.push("--dry-run".into()); }
             else if r.confirmation != "REPAIR SNAPSHOTS" { return Err("Type REPAIR SNAPSHOTS to rewrite snapshots and remove inaccessible data.".into()); }
         }
         "recover" => {
             if r.confirmation != "RECOVER" { return Err("Type RECOVER to create a recovery snapshot from unreferenced data.".into()); }
-            a.push("recover".into());
         }
         _ => return Err("Unsupported restic operation.".into()),
     }
@@ -1703,6 +1703,30 @@ mod tests {
     }
 
     #[test]
+    fn repair_and_recovery_commands() {
+        let mut r = request(Path::new("/unused"), "repair_index");
+        let pack = "a".repeat(64);
+        r.pack_ids.push(pack.clone());
+        for (operation, confirmation, expected) in [
+            ("repair_index", "", vec!["repair", "index"]),
+            ("repair_index_all", "", vec!["repair", "index", "--read-all-packs"]),
+            ("repair_packs", "REPAIR PACKS", vec!["repair", "packs", pack.as_str()]),
+            ("repair_snapshots", "REPAIR SNAPSHOTS", vec!["repair", "snapshots", "--forget"]),
+            ("repair_snapshots", "", vec!["repair", "snapshots", "--forget", "--dry-run"]),
+            ("recover", "RECOVER", vec!["recover"]),
+        ] {
+            r.operation = operation.into();
+            r.dry_run = operation == "repair_snapshots" && confirmation.is_empty();
+            r.confirmation.clear();
+            if !confirmation.is_empty() {
+                assert!(arguments(&r).is_err());
+            }
+            r.confirmation = confirmation.into();
+            assert_eq!(&arguments(&r).unwrap()[3..], expected);
+        }
+    }
+
+    #[test]
     fn read_only_rejects_every_repository_write_operation() {
         let mut r = request(Path::new("/tmp/test"), "snapshots");
         r.read_only = true;
@@ -1720,7 +1744,7 @@ mod tests {
             "recover",
         ] {
             r.operation = operation.into();
-            assert!(arguments(&r).is_err(), "{operation} must be rejected");
+            assert!(arguments(&r).unwrap_err().contains("read-only mode"), "{operation}");
         }
         r.operation = "snapshots".into();
         let args = arguments(&r).unwrap();

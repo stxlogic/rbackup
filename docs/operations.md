@@ -8,6 +8,12 @@ Remote backend support uses restic repository URLs and credentials inherited fro
 
 For AWS S3 or compatible storage, select **S3** under **Repository type** and enter the service endpoint, bucket, and optional repository prefix. Select **Use S3 location**, then **Connect repository**. Configure provider credentials for the desktop process and the scheduled account, for example through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, with `AWS_SESSION_TOKEN` for temporary credentials. Set `AWS_DEFAULT_REGION` in those environments when the provider requires a region override.
 
+## Read-only repositories
+
+Enable **Open repository in read-only mode** in Repository settings for each profile you want to protect. The switch waits for the scheduler to synchronize. If synchronization fails, the switch stays at its previous setting. Check the schedule before closing the app. Turning read-only mode off leaves the schedule disabled until you enable it again. The time and weekday settings are preserved.
+
+You can browse, search, mount, verify and restore to a separate local folder. These operations run without repository locks. Avoid pruning or repairing the repository from another client during a read. Backup settings remain visible and locked. Initialization, backup, lock cleanup, deletion, retention, pruning, repair and recovery are blocked.
+
 ## Repair and recovery
 
 Open **Maintenance → Repair and recovery** and run **Verify repository** first. Follow the Restic diagnostics: rebuild the index for index errors; enter the full damaged pack IDs reported by Restic before salvaging packs; preview snapshot repair before confirming it. Snapshot repair forgets the original damaged snapshots after creating repaired ones and can remove inaccessible files or directories. Recover creates a new snapshot from data not referenced by existing snapshots. Re-run an integrity check after repairs. Repair commands are serialized with other repository operations and use the active profile credential.

@@ -284,7 +284,7 @@ function App() {
     const pendingPasswordKey = `restic-pending-password:${profile.id}`;
     const pendingFile = pendingPasswordFile(localStorage.getItem(pendingPasswordKey), profile.repository);
     const availablePassword = pendingFile || profile.passwordFile;
-    const credentials = { password: "", passwordFile: profile.passwordFile, noPassword: profile.noPassword ?? false, managedPassword: profile.managedPassword ?? false };
+    const repositoryRequest = { repository: profile.repository, readOnly: profile.readOnly ?? false, password: "", passwordFile: profile.passwordFile, noPassword: profile.noPassword ?? false, managedPassword: profile.managedPassword ?? false };
     function connectionCredentials(typed: string) {
         return {
             password: typed,
@@ -349,6 +349,7 @@ function App() {
     }, [desktop]);
 
     const synchronizedProfiles = useRef(new Map<string, string>());
+    const syncTimer = useRef<number | undefined>(undefined);
     const synchronization = useRef<Promise<void>>(Promise.resolve());
     const [scheduleSyncErrors, setScheduleSyncErrors] = useState(new Map<string, string>());
     const scheduleSyncError = scheduleSyncErrors.get(repositoryKey);
@@ -373,11 +374,38 @@ function App() {
     }
     useEffect(() => {
         if (!desktop) return;
-        const timer = window.setTimeout(() => void syncProfiles(profiles), 500);
-        return () => window.clearTimeout(timer);
+        syncTimer.current = window.setTimeout(() => void syncProfiles(profiles), 500);
+        return () => window.clearTimeout(syncTimer.current);
     }, [profiles, desktop]);
     async function flushScheduleProfiles() {
         if (desktop) await syncProfiles(profiles);
+    }
+    async function changeReadOnly(readOnly: boolean) {
+        const next = { ...profile, readOnly };
+        window.clearTimeout(syncTimer.current);
+        setBusy("schedule synchronization");
+        try {
+            // Commit the switch only after the headless runner has the new policy.
+            if (desktop) {
+                const pending = synchronization.current.then(() => schedulerAction("sync", profile.id, next));
+                synchronization.current = pending.catch(() => {});
+                await pending;
+                synchronizedProfiles.current.set(profile.id, JSON.stringify(next));
+            }
+            update("readOnly", readOnly);
+            setPreview("");
+            setConfirmation("");
+            setScheduleSyncErrors(previous => {
+                const errors = new Map(previous);
+                errors.delete(repositoryKey);
+                return errors;
+            });
+        } catch (error) {
+            synchronizedProfiles.current.delete(profile.id);
+            setScheduleSyncErrors(previous => new Map(previous).set(repositoryKey, String(error)));
+        } finally {
+            setBusy("");
+        }
     }
     function addProfile() {
         const next = blank();
@@ -423,7 +451,7 @@ function App() {
     /** Update profile state and persist the supplied profiles in local storage. Storage errors propagate to the caller. */
     function save(next: Profile[]) { localStorage.setItem("restic-profiles", JSON.stringify(next)); setProfiles(next); }
     /** Clear the session password, loaded repository data, connection status, retention preview, output, and notice when switching profiles. Activity history remains session-wide. */
-    function reset() { setHealthRepository(undefined); setFeedbackTarget(undefined); setSelectedRepositoryType(undefined); setPassword(""); setQuery(""); setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); setPreview(""); setConfirmation(""); setOutput(""); setNotice(""); }
+    function reset() { setSnapshotToDelete(null); setPruneConfirmation(""); setHealthRepository(undefined); setFeedbackTarget(undefined); setSelectedRepositoryType(undefined); setPassword(""); setQuery(""); setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); setPreview(""); setConfirmation(""); setOutput(""); setNotice(""); }
     async function browseRepository() {
         setListing(true);
         try {
@@ -447,7 +475,7 @@ function App() {
     /** Persist one field and invalidate loaded data when the location changes. */
     function update<K extends keyof Profile>(key: K, value: Profile[K]) { save(profiles.map(p => p.id === active ? { ...p, [key]: value } : p)); if (key === "repository" || key === "passwordFile") { setFeedbackTarget(undefined); setConnected(false); setSnapshots([]); setSelected(""); setSnapshotView("history"); setPreview(""); } }
     function invokeRestic(operation: string, extra: Record<string, unknown> = {}, onMatches?: Channel<Entry[]>, onStep?: Channel<BackupStep>) {
-        return invoke<Result>(onMatches ? "search_restic" : onStep ? "run_backup" : "run_restic", { onMatches, onStep, profileId: profile.id, request: { repository: profile.repository, ...credentials, readOnly: profile.readOnly ?? false, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
+        return invoke<Result>(onMatches ? "search_restic" : onStep ? "run_backup" : "run_restic", { onMatches, onStep, profileId: profile.id, request: { ...repositoryRequest, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
     }
     /** Run and record one operation, reloading snapshots after a backup or prune. */
     async function run(operation: string, extra: Record<string, unknown> = {}, throwErrors = false) {
@@ -685,7 +713,7 @@ function App() {
                 if (!keepMountedBrowser) { setSelected(""); setSnapshotView("history"); setTab("Repository"); }
                 setNoticeTone("warning");
                 setNotice(`No repository found at ${profile.repository}.`);
-                if (action === "test") createDialog.current?.showModal();
+                if (action === "test" && !profile.readOnly) createDialog.current?.showModal();
                 return;
             }
             if (probe.code !== 0) {
@@ -760,7 +788,7 @@ function App() {
             }
             const result = await invoke<Result>("run_restic", {
                 request: {
-                    repository: profile.repository, ...credentials,
+                    ...repositoryRequest,
                     operation: "ls", snapshot, directory,
                 }
             });
@@ -777,7 +805,7 @@ function App() {
         try {
             const info = await invoke<MountedSnapshot | null>("snapshot_mount", {
                 action, request: action === "start" ? {
-                    repository: profile.repository, ...credentials, operation: "ls", snapshot
+                    ...repositoryRequest, operation: "ls", snapshot
                 } : null,
             });
             setMounted(info); setNoticeTone("success");
@@ -873,11 +901,11 @@ function App() {
             <ThemedSelect className="repository-select" ariaLabel="Active repository" disabled={!!busy || listing || searching || mountBusy} value={active}
                 options={profiles.map(item => ({ value: item.id, label: item.name }))}
                 onChange={id => { reset(); setActive(id); }} />
-            <button className="primary" type="button" disabled={!!busy || listing || searching || mountBusy} onClick={addProfile}>+ New repository</button>
+            <button className="primary" type="button" disabled={!!busy || listing || searching || mountBusy} aria-label="New repository" onClick={addProfile}>+ New<span className="repository-word"> repository</span></button>
         </div>
         {desktop && <div className="titlebar-inline-drag" data-tauri-drag-region />}
         <span role="status" className={`profile-connection status-indicator result-${busy === "repository connection" ? "progress" : connected ? "success" : "warning"}`}>
-            {busy === "repository connection" ? "Connecting…" : connected ? "Repository Connected" : "Not connected"}
+            {busy === "repository connection" ? "Connecting…" : connected ? <><span className="repository-word">Repository </span>Connected</> : "Not connected"}
         </span>
         <ThemePicker theme={theme} onChange={setTheme} />
     </div>;
@@ -1087,11 +1115,11 @@ function App() {
                 {actionFeedback("browse")}
                 {!!profile.repository.trim() && !locationMatchesType && <p>Enter a repository location that matches the selected type.</p>}
                 <label>Repository password<input className="repository-password" type="password" autoComplete="off" placeholder={availablePassword ? "••••••••" : undefined} value={password} onChange={e => { setPassword(e.target.value); setFeedbackTarget(undefined); setPreview(""); }} /></label>
-                <label className="checkbox"><input type="checkbox" role="switch" checked={profile.readOnly ?? false} onChange={e => update("readOnly", e.target.checked)} /> Open repository in read-only mode</label>
+                <label className="checkbox"><input type="checkbox" role="switch" checked={profile.readOnly ?? false} onChange={e => void changeReadOnly(e.target.checked)} /> Open repository in read-only mode</label>
                 <p>{availablePassword ? "Your saved password is used when this field is blank." : "Leave blank for a repository without a password."}</p>
                 <p>Use an absolute local path or a Restic backend URL. Remote storage credentials are inherited from the app’s environment.</p>
                 <div className="actions"><button className="primary" disabled={!locationMatchesType || !profile.repository.trim()} onClick={() => void refresh()}>Connect repository</button>
-                    {desktop && <button type="button" disabled={!locationMatchesType || !profile.repository.trim()}
+                    {desktop && <button type="button" disabled={profile.readOnly || !locationMatchesType || !profile.repository.trim()}
                         title="Remove locks left by interrupted restic processes" onClick={() => void run("unlock", connectionCredentials(password))}>Remove stale locks</button>}
                     {profiles.length > 1 && <button className="danger" onClick={() => removeDialog.current?.showModal()}>Remove repository</button>}</div>{actionFeedback("repository", "unlock")}</section>}
                 {tab === "Backup" && <div id="backup-panel-backup" role="tabpanel" aria-labelledby="backup-tab-backup" hidden={backupView !== "backup"}>
@@ -1106,7 +1134,7 @@ function App() {
                         <div className="retention-grid">{(["keepLast", "keepDaily", "keepWeekly", "keepMonthly"] as const).map((key, i) => <label key={key}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input disabled={profile.readOnly} type="number" min="0" max="10000" value={profile.maintenance![key]} onChange={e => update("maintenance", { ...profile.maintenance!, [key]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) })} /></label>)}</div>
                         <p className="result-warning">Automatic retention deletes snapshots outside this policy; pruning reclaims their unused storage. Keep at least one retention count above zero.</p>
                     </>}
-                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><CheckMenu {...repositoryChecks} />{actionFeedback("check")}</section><RepairPanel run={run} disabled={searching || !!profile.readOnly} /><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input disabled={profile.readOnly} type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button disabled={searching || profile.readOnly} onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input disabled={profile.readOnly} value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={searching || profile.readOnly || preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" disabled={searching || profile.readOnly} onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
+                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><CheckMenu {...repositoryChecks} />{actionFeedback("check")}</section><RepairPanel key={repositoryKey} run={run} disabled={searching || !!profile.readOnly} /><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input disabled={profile.readOnly} type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button disabled={searching || profile.readOnly} onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input disabled={profile.readOnly} value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={searching || profile.readOnly || preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" disabled={searching || profile.readOnly} onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
             </fieldset>
             {(tab === "Backup" || tab === "Logs") && <div
                 id={tab === "Backup" ? "backup-panel-schedule" : undefined}
@@ -1188,7 +1216,7 @@ function App() {
                                                     actions={[
                                                         { label: "Browse / restore", onClick: () => openBrowser(snapshot.id) },
                                                         { label: isMounted ? "Snapshot mounted" : "Mount snapshot", disabled: !connected || isMounted, onClick: () => void mountAction("start", snapshot.id) },
-                                                        { label: "Delete snapshot", danger: true, disabled: !connected || mounted?.repository === profile.repository,
+                                                        { label: "Delete snapshot", danger: true, disabled: !!profile.readOnly || !connected || mounted?.repository === profile.repository,
                                                             onClick: () => { setSnapshotToDelete(snapshot); deleteDialog.current?.showModal(); } },
                                                     ]} />
                                             </div>

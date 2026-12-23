@@ -636,6 +636,9 @@ pub fn sync(profile: Profile) -> Result<(), String> {
         job.calendar_since = None;
         job.profile = profile;
         write_json(&job_path(&job.profile.id)?, &job)?;
+        if job.profile.read_only {
+            return Ok(());
+        }
         return Err(format!("Schedule disabled: {error}"));
     }
     job.calendar_since = calendar_since(Some(&job), &profile, &job.schedule);
@@ -1331,6 +1334,16 @@ mod tests {
                 read_job(&profile.id).unwrap().unwrap().profile.tags,
                 "edited"
             );
+            edited.read_only = true;
+            sync(edited.clone()).unwrap();
+            let paused = read_job(&profile.id).unwrap().unwrap();
+            assert!(paused.profile.read_only);
+            assert!(!paused.schedule.enabled);
+            assert_eq!(paused.schedule.time, schedule.time);
+            edited.read_only = false;
+            sync(edited.clone()).unwrap();
+            assert!(!read_job(&profile.id).unwrap().unwrap().schedule.enabled);
+            save(edited.clone(), schedule.clone()).unwrap();
             // One failed enable must restore the prior working enabled configuration and timer.
             fs::write(home.join("fail-once"), "").unwrap();
             let mut failed = schedule.clone();

@@ -53,7 +53,9 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
     const port = await freePort();
     let nativePort = await freePort();
     while (nativePort === port) nativePort = await freePort();
-    const driver = spawn("tauri-driver", ["--port", String(port), "--native-port", String(nativePort)], { env, stdio: "inherit" });
+    const webkit = process.env.RBACKUP_WEBKIT_DRIVER;
+    if (webkit) env.TAURI_WEBVIEW_AUTOMATION = "true";
+    const driver = spawn(webkit || "tauri-driver", webkit ? [`--port=${port}`] : ["--port", String(port), "--native-port", String(nativePort)], { env, stdio: "inherit" });
     const driverExit = new Promise(resolve => {
         driver.once("error", resolve);
         driver.once("exit", (code, signal) => resolve(new Error(`tauri-driver exited (${code ?? signal})`)));
@@ -98,16 +100,61 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
             driverExit.then(error => { throw error; }),
         ]);
         const result = await call("/session", "POST", {
-            capabilities: { alwaysMatch: { "tauri:options": { application } } },
+            capabilities: { alwaysMatch: webkit ? { "webkitgtk:browserOptions": { binary: application } } : { "tauri:options": { application } } },
         });
         session = result.sessionId;
         await command("/window/rect", "POST", { width: 1100, height: 760 });
-        await waitFor("workspace", () => execute('return !!document.querySelector("header .header-repository select")'));
+        await waitFor("workspace", () => execute('return !!document.querySelector(".window-titlebar .repository-select button")'));
+        for (const width of [640, 721, 900, 1280, 1100]) {
+            await command("/window/rect", "POST", { width, height: 760 });
+            await waitFor("window resize", () => execute("return innerWidth === arguments[0]", width));
+            const header = width <= 720 ? ".workspace-header" : ".window-titlebar";
+            assert.ok(await execute(`
+                const bar = document.querySelector(arguments[0]);
+                const selector = bar.querySelector(".themed-select-trigger").getBoundingClientRect();
+                return selector.width >= 90 && bar.scrollWidth <= bar.clientWidth + 1
+                    && [...document.querySelectorAll(".window-titlebar [data-tauri-drag-region]")].some(el => el.offsetWidth >= 28);
+            `, header), `titlebar at ${width}px`);
+        }
+        for (const compact of [true, false]) {
+            await click("css selector", ".desktop-sidebar .sidebar-toggle");
+            await waitFor("sidebar alignment", () => execute(`
+                const left = selector => document.querySelector(selector).getBoundingClientRect().left;
+                return document.querySelector(".app-shell").classList.contains("compact-sidebar") === arguments[0]
+                    && Math.abs(left(".window-titlebar .repository-select") - left("main h1")) < 1;
+            `, compact));
+        }
+        for (const theme of ["Light", "Dark", "Slate"]) {
+            await click("css selector", ".window-titlebar .theme-trigger");
+            await click("xpath", `//div[contains(@class,"window-titlebar")]//button[normalize-space(.)="${theme}"]`);
+            await click("css selector", ".window-titlebar .theme-trigger");
+            assert.ok(await execute(`
+                const menu = document.querySelector(".theme-menu:popover-open");
+                const item = menu.querySelector("button");
+                item.focus();
+                item.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true}));
+                return getComputedStyle(item).color === getComputedStyle(document.documentElement).color
+                    && document.activeElement === item.nextElementSibling;
+            `), theme);
+            await click("css selector", ".window-titlebar .theme-trigger");
+        }
         await execute(`localStorage.setItem("restic-profiles", JSON.stringify([arguments[0]]));`, {
             id: "desktop-smoke", name: "Desktop smoke", repository, passwordFile, sources: source, excludes: "", tags: "",
         });
         await command("/refresh", "POST", {});
-        await waitFor("repository reconnect", () => execute('return document.querySelector(".profile-connection")?.textContent.trim() === "Connected"'));
+        await waitFor("repository reconnect", () => execute('return document.querySelector(".profile-connection")?.textContent.trim() === "Repository Connected"'));
+        await nav("Repository");
+        const toggleReadOnly = async enabled => {
+            await click("css selector", 'main input[role="switch"]');
+            await waitFor("read-only setting", () => execute('return JSON.parse(localStorage.getItem("restic-profiles"))[0].readOnly === arguments[0]', enabled));
+        };
+        await toggleReadOnly(true);
+        await nav("Backup");
+        assert.equal(await execute('return document.querySelectorAll("#backup-panel-backup textarea:disabled").length'), 3);
+        await nav("Maintenance");
+        assert.equal(await execute('return document.querySelectorAll("main .form-card textarea:enabled").length'), 0);
+        await nav("Repository");
+        await toggleReadOnly(false);
         await nav("Backup");
         await button("Preview backup");
         await status("No snapshot was created.");
@@ -134,15 +181,16 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await rm(selectedFile);
         await rm(otherFile);
         await nav("Snapshots");
+        await waitFor("snapshot list", () => execute('return !!document.querySelector(".snapshot-history-row") && document.querySelector(".snapshot-filter input").matches(":enabled")'));
         const filter = await command("/element", "POST", { using: "css selector", value: 'input[aria-label="Filter snapshots"]' });
         await command(`/element/${filter[elementKey]}/value`, "POST", { text: source });
         await browseSnapshot();
         await waitFor("Browse workspace", () => execute(`
-            return document.querySelector(".breadcrumb").textContent.replace(/\\s+/g, " ").trim() === "Workspace / Snapshots / Browse"
+            return document.querySelector("#snapshot-tab-browser").getAttribute("aria-selected") === "true"
                 && !!document.querySelector(".main-content .snapshot-browser-page")
                 && document.activeElement === document.querySelector("#snapshot-tab-browser");
         `));
-        await click("css selector", ".breadcrumb button");
+        await click("css selector", "#snapshot-tab-history");
         assert.equal(await execute('return document.querySelector(".snapshot-filter input").value'), source);
         await browseSnapshot();
         await waitFor("collapsed snapshot root", () => execute(`
@@ -160,7 +208,7 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await waitFor("verified restore", () => execute('return !!document.querySelector(".browser-restore .status-success")'));
         assert.equal(await readFile(join(destination, selectedFile.slice(1)), "utf8"), "desktop smoke test bytes\n");
         await assert.rejects(readFile(join(destination, otherFile.slice(1))), { code: "ENOENT" });
-        await click("css selector", ".breadcrumb button");
+        await click("css selector", "#snapshot-tab-history");
         await nav("Repository");
         await fill("Repository password", "wrong password");
         await connectRepository();
@@ -174,7 +222,7 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         assert.notEqual(verified.passwordFile, passwordFile);
         assert.equal(await readFile(verified.passwordFile, "utf8"), "disposable test password");
 
-        await button("+ New repository");
+        await click("css selector", ".window-titlebar .header-repository > button");
         const emptyRepository = join(fixture, "passwordless");
         await fill("Repository location", emptyRepository);
         await connectRepository();
@@ -185,9 +233,9 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await status("Repository created and connected.");
         assert.equal(await execute('return JSON.parse(localStorage.getItem("restic-profiles")).at(-1).noPassword'), true);
         await command("/refresh", "POST", {});
-        await waitFor("repository reconnect", () => execute('return document.querySelector(".profile-connection")?.textContent.trim() === "Connected"'));
+        await waitFor("repository reconnect", () => execute('return document.querySelector(".profile-connection")?.textContent.trim() === "Repository Connected"'));
 
-        await button("+ New repository");
+        await click("css selector", ".window-titlebar .header-repository > button");
         const protectedRepository = join(fixture, "protected");
         await fill("Repository location", protectedRepository);
         await fill("Repository password", "  keep surrounding spaces  ");
@@ -208,7 +256,7 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await dialogButton("Create repository");
         await status("Repository created and connected.");
         await command("/refresh", "POST", {});
-        await waitFor("repository reconnect", () => execute('return document.querySelector(".profile-connection")?.textContent.trim() === "Connected"'));
+        await waitFor("repository reconnect", () => execute('return document.querySelector(".profile-connection")?.textContent.trim() === "Repository Connected"'));
     } finally {
         if (session) await command("", "DELETE").catch(() => {});
         driver.kill();

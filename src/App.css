@@ -154,6 +154,11 @@ summary:focus-visible {
     font-weight: 500
 }
 
+.desktop-sidebar .brand {
+    padding: 0 0 0 5px;
+    gap: 5px;
+}
+
 .desktop-sidebar {
     overflow-y: auto;
 }
@@ -1574,6 +1579,15 @@ button:focus-visible {
     outline-offset: 3px;
 }
 
+.form-card textarea:disabled {
+    background: #e5e7eb;
+}
+
+:root:is([data-theme="dark"], [data-theme="charcoal"]) .form-card textarea:disabled {
+    background: #454545;
+}
+
+.form-card textarea:disabled,
 .schedule-card input:disabled,
 .schedule-card select:disabled {
     opacity: .5;
@@ -2637,6 +2651,7 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 
 .custom-titlebar {
+    --titlebar-height: 48px;
     background: transparent;
 }
 
@@ -2647,23 +2662,13 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 
 .window-titlebar {
-    --titlebar-background: #142139;
     position: relative;
     z-index: 3;
     display: flex;
     align-items: center;
     height: 42px;
-    color: var(--ink, #f5f7fb);
-    background: var(--titlebar-background);
+    background: var(--workspace-background);
     user-select: none;
-}
-
-:root[data-theme="dark"] .window-titlebar {
-    --titlebar-background: #212121;
-}
-
-:root[data-theme="charcoal"] .window-titlebar {
-    --titlebar-background: #192028;
 }
 
 .titlebar-drag {
@@ -2693,10 +2698,11 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 
 .titlebar-controls button:hover {
-    background: #ffffff18;
+    background: var(--selected, #e5ebf4);
 }
 
 .titlebar-controls .titlebar-close:hover {
+    color: white;
     background: #a12f3b;
 }
 
@@ -2734,24 +2740,28 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 
 .custom-titlebar .app-shell {
-    min-height: calc(100dvh - 48px);
+    min-height: calc(100dvh - var(--titlebar-height));
 }
 
 .custom-titlebar .app-shell > main {
-    height: calc(100dvh - 48px);
+    height: calc(100dvh - var(--titlebar-height));
 }
 
 .custom-titlebar .desktop-sidebar {
     top: 0;
+    padding-top: 0;
+}
+
+.custom-titlebar .desktop-sidebar .brand {
+    flex: 0 0 var(--titlebar-height);
+    line-height: 1.05;
 }
 
 .custom-titlebar .window-titlebar {
     margin-left: var(--sidebar-layout-width);
     width: calc(100% - var(--sidebar-layout-width));
-    height: 48px;
+    height: var(--titlebar-height);
     padding-left: 0;
-    background: var(--sidebar-background);
-    color: #e4e8ed;
 }
 
 .titlebar-app-controls {
@@ -2792,29 +2802,14 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 .window-titlebar .profile-connection {
     padding: 8px 12px;
     margin-left: auto;
-    color: #82c49b;
     background: transparent;
-}
-
-.window-titlebar .profile-connection.result-warning {
-    color: #d2ad70;
 }
 
 .window-titlebar .theme-picker {
-    border-left: 1px solid #2b2e31;
+    border-left: 1px solid var(--line, #dfe6ef);
     border-radius: 0;
     width: 48px;
     height: 36px;
-}
-
-.window-titlebar .theme-picker .theme-trigger {
-    color: #d4d9df;
-    background: transparent;
-}
-
-.window-titlebar .theme-picker .theme-trigger:is(:hover, :focus-visible),
-.window-titlebar .theme-picker:has(:popover-open) .theme-trigger {
-    background: #ffffff18;
 }
 
 .custom-titlebar .app-shell > main > .workspace-header {

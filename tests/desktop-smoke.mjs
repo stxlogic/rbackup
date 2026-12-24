@@ -173,6 +173,8 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await waitFor("manual backup history", async () => (await historyRows()).length);
         assert.match((await historyRows()).join("\n"), /Manual.*Backup completed/);
         assert.equal((await historyRows()).length, 1, "dry runs do not enter backup history");
+        const longHost = "backup-" + "workstation".repeat(6) + "-east";
+        restic("backup", "--host", longHost, source);
         await command("/refresh", "POST", {});
         await nav("Logs");
         await waitFor("persisted backup history after reload", async () => (await historyRows()).length === 1);
@@ -190,6 +192,36 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
                 && !!document.querySelector(".main-content .snapshot-browser-page")
                 && document.activeElement === document.querySelector("#snapshot-tab-browser");
         `));
+        for (const view of ["browser", "find"]) {
+            if (view === "find") await click("css selector", "#snapshot-tab-find");
+            const picker = `#snapshot-panel-${view} button[aria-label="Snapshot"]`;
+            for (const width of [1100, 760, 640, 1280]) {
+                await command("/window/rect", "POST", { width, height: 760 });
+                await waitFor("snapshot picker ready", () => execute(
+                    'return innerWidth === arguments[0] && document.querySelector(arguments[1]).matches(":enabled")', width, picker));
+                await click("css selector", picker);
+                await waitFor("snapshot menu", () => execute('return !!document.querySelector(".option-menu:popover-open")'));
+                const clipped = await execute(`
+                    const trigger = document.querySelector(arguments[0]);
+                    const menu = document.getElementById(trigger.getAttribute("aria-controls"));
+                    const options = [...menu.querySelectorAll("button")];
+                    const option = options.find(item => item.textContent.includes(arguments[1]));
+                    if (!option || options.length !== 2) return ["missing snapshot"];
+                    const overflow = el => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+                    const failures = [];
+                    if (menu.scrollWidth > menu.clientWidth + 1 || options.some(overflow)) failures.push("options");
+                    if (overflow(trigger) || overflow(trigger.querySelector("span"))) failures.push("selection");
+                    option.click();
+                    return failures;
+                `, picker, longHost);
+                assert.deepEqual(clipped, [], `${view} at ${width}px clipped ${clipped}`);
+                await waitFor("full selected snapshot", () => execute(`
+                    const span = document.querySelector(arguments[0] + " span");
+                    return span.textContent.includes(arguments[1]) && span.scrollWidth <= span.clientWidth + 1;
+                `, picker, longHost));
+            }
+        }
+        await command("/window/rect", "POST", { width: 1100, height: 760 });
         await click("css selector", "#snapshot-tab-history");
         assert.equal(await execute('return document.querySelector(".snapshot-filter input").value'), source);
         await browseSnapshot();

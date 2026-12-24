@@ -2427,7 +2427,8 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 
 .snapshot-browser-view > .snapshot-workspace {
-    flex: 1 0 auto;
+    flex: 1;
+    min-height: 0;
 }
 
 .snapshot-workspace {
@@ -2487,9 +2488,31 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 .snapshot-browser-picker {
     justify-content: flex-start;
     align-items: flex-end;
+    flex-wrap: wrap;
 }
 
-.snapshot-browser-picker label { min-width: 0; max-width: 360px; }
+.snapshot-browser-picker label { min-width: 0; flex: 1 1 320px; }
+
+.snapshot-workspace .option-menu {
+    width: max-content;
+    min-width: min(320px, 100vw - 16px);
+    max-width: calc(100vw - 16px);
+}
+
+.snapshot-workspace .themed-select-trigger,
+.snapshot-workspace .option-menu button {
+    height: auto;
+    min-height: 40px;
+    text-align: left;
+}
+
+.snapshot-workspace .themed-select-trigger span,
+.snapshot-workspace .option-menu button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.snapshot-workspace .option-menu svg { flex-shrink: 0; }
 
 .snapshot-mount-feedback { padding-inline: 24px; }
 
@@ -2501,7 +2524,8 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 :root { --snapshot-files-min-height: clamp(100px, 100dvh - 520px, 360px); }
 
 .snapshot-browser-page .browser-files {
-    min-height: var(--snapshot-files-min-height);
+    /* Leave room for wrapped snapshot labels and the restore controls. */
+    min-height: 140px;
     margin-top: 12px;
 }
 

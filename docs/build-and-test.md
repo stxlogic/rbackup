@@ -15,7 +15,7 @@ Run these commands from the project root after installing the prerequisites and 
 | `npm run tauri -- build --no-bundle` | Build the release desktop executable without installers or packages. |
 | `npm run tauri -- build --bundles deb` | Build a Linux Debian package (`.deb`). |
 | `npm run tauri -- build --bundles rpm` | Build a Linux RPM package (`.rpm`). |
-| `npm run tauri -- build --bundles appimage` | Build a Linux AppImage. |
+| `npm run build:appimage` | Build a Linux AppImage in `src-tauri/target/release/bundle/appimage/`. Restic must be installed on the system and available on `PATH`. |
 | `npm run tauri -- build --bundles deb,rpm,appimage` | Build all three Linux package formats explicitly. |
 | `npm run tauri -- build --bundles nsis` | Build a Windows setup executable (`-setup.exe`); run on Windows. |
 | `npm run tauri -- build --bundles msi` | Build a Windows MSI installer; run on Windows. |
@@ -60,7 +60,7 @@ The separate [macOS Apple Silicon test](../.github/workflows/apple-silicon.yml) 
 
 ## Draft GitHub releases
 
-Push a version tag such as `rbackup-0.2.1` or `v0.2.1` that matches the version in the tagged commit. In GitHub, open **Actions → Draft desktop release → Run workflow** and enter that tag. The [release workflow](../.github/workflows/release.yml) builds Linux DEB and RPM packages, Windows NSIS and MSI installers, and an unsigned universal macOS DMG. After all builds succeed, it attaches the installers to a draft GitHub Release with the Markdown notes from `docs/releases/<version>.md` in the tagged commit. If that file is absent, GitHub generates the notes. Review the draft before publishing and sign and notarize the macOS bundle for public distribution.
+Push a version tag such as `rbackup-0.2.1` or `v0.2.1` that matches the version in the tagged commit. In GitHub, open **Actions → Draft desktop release → Run workflow** and enter that tag. The [release workflow](../.github/workflows/release.yml) builds Linux DEB, RPM, and AppImage packages, Windows NSIS and MSI installers, and an unsigned universal macOS DMG. After all builds succeed, it attaches the installers to a draft GitHub Release with the Markdown notes from `docs/releases/<version>.md` in the tagged commit. If that file is absent, GitHub generates the notes. Review the draft before publishing and sign and notarize the macOS bundle for public distribution.
 
 ## Validation
 

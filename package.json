@@ -2,7 +2,7 @@
   "name": "rbackup",
   "description": "Backup Manager for Restic",
   "private": true,
-  "version": "0.2.4",
+  "version": "0.2.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,7 +11,9 @@
     "test:desktop": "node --test tests/desktop-smoke.mjs",
     "test:restore": "node tests/treeSelection.test.ts && cargo test --manifest-path src-tauri/Cargo.toml real_restic_restore_selected_paths_from_snapshot --lib -- --ignored --test-threads=1",
     "build:deb": "tauri build --bundles deb",
-    "build:appimage": "tauri build --bundles appimage",
+    "build:appimage": "tauri build --bundles appimage && npm run fix:appimage",
+    "fix:appimage": "bash scripts/fix-appimage.sh",
+    "test:appimage": "RBACKUP_APPIMAGE=1 xvfb-run -a node --test --test-force-exit tests/desktop-smoke.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

@@ -28,9 +28,13 @@ async function waitFor(description, read) {
     assert.fail(`Timed out waiting for ${description}`);
 }
 
-test("desktop preview, backup, and selected-file restore with real Restic", async t => {
+const appImage = process.env.RBACKUP_APPIMAGE === "1";
+const startupOnly = process.env.RBACKUP_STARTUP_ONLY === "1";
+test(startupOnly ? "desktop startup and sidebar interaction" : "desktop preview, backup, and selected-file restore with real Restic", async t => {
     assert.equal(process.platform, "linux", "This smoke test uses the Linux WebKitWebDriver.");
-    const application = resolve(process.env.RBACKUP_TEST_APP ?? "src-tauri/target/debug/rbackup");
+    const application = resolve(appImage
+        ? `src-tauri/target/release/bundle/appimage/rbackup_${process.env.npm_package_version}_amd64.AppImage`
+        : process.env.RBACKUP_TEST_APP ?? "src-tauri/target/debug/rbackup");
     const fixture = await realpath(await mkdtemp(join(tmpdir(), "rbackup-desktop-")));
     t.after(() => rm(fixture, { recursive: true, force: true }));
     const source = join(fixture, "source");
@@ -49,13 +53,17 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         XDG_CACHE_HOME: join(fixture, "cache"), XDG_STATE_HOME: join(fixture, "state"),
     });
     const restic = (...args) => execFileSync("restic", ["--repo", repository, "--password-file", passwordFile, "--json", ...args], { env, encoding: "utf8", timeout: 25_000 });
-    restic("init");
+    if (appImage) {
+        delete env.WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS;
+        Object.assign(env, { WEBKIT_FORCE_SANDBOX: "1", GDK_BACKEND: "x11", WEBKIT_DISABLE_DMABUF_RENDERER: "1" });
+    }
+    if (!startupOnly) restic("init");
     const port = await freePort();
     let nativePort = await freePort();
     while (nativePort === port) nativePort = await freePort();
-    const webkit = process.env.RBACKUP_WEBKIT_DRIVER;
+    const webkit = process.env.RBACKUP_WEBKIT_DRIVER ?? (appImage ? "WebKitWebDriver" : undefined);
     if (webkit) env.TAURI_WEBVIEW_AUTOMATION = "true";
-    const driver = spawn(webkit || "tauri-driver", webkit ? [`--port=${port}`] : ["--port", String(port), "--native-port", String(nativePort)], { env, stdio: "inherit" });
+    const driver = spawn(webkit || "tauri-driver", webkit ? [`--port=${port}`] : ["--port", String(port), "--native-port", String(nativePort)], { env, stdio: "inherit", detached: appImage });
     const driverExit = new Promise(resolve => {
         driver.once("error", resolve);
         driver.once("exit", (code, signal) => resolve(new Error(`tauri-driver exited (${code ?? signal})`)));
@@ -124,6 +132,7 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
                     && Math.abs(left(".window-titlebar .repository-select") - left("main h1")) < 1;
             `, compact));
         }
+        if (startupOnly) return;
         for (const theme of ["Light", "Dark", "Slate"]) {
             await click("css selector", ".window-titlebar .theme-trigger");
             await click("xpath", `//div[contains(@class,"window-titlebar")]//button[normalize-space(.)="${theme}"]`);
@@ -291,7 +300,12 @@ test("desktop preview, backup, and selected-file restore with real Restic", asyn
         await waitFor("repository reconnect", () => execute('return document.querySelector(".profile-connection")?.textContent.trim() === "Repository Connected"'));
     } finally {
         if (session) await command("", "DELETE").catch(() => {});
-        driver.kill();
+        // The AppImage launcher can exit before its WebKit application.
+        if (appImage && driver.pid) {
+            try { process.kill(-driver.pid, "SIGTERM"); } catch (error) {
+                if (error.code !== "ESRCH") throw error;
+            }
+        } else driver.kill();
         await driverExit;
     }
 });

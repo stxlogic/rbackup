@@ -15,11 +15,15 @@ Run these commands from the project root after installing the prerequisites and 
 | `npm run tauri -- build --no-bundle` | Build the release desktop executable without installers or packages. |
 | `npm run tauri -- build --bundles deb` | Build a Linux Debian package (`.deb`). |
 | `npm run tauri -- build --bundles rpm` | Build a Linux RPM package (`.rpm`). |
-| `npm run build:appimage` | Build a Linux AppImage in `src-tauri/target/release/bundle/appimage/`. Restic must be installed on the system and available on `PATH`. |
-| `npm run tauri -- build --bundles deb,rpm,appimage` | Build all three Linux package formats explicitly. |
+| `npm run build:appimage` | Build a Linux x86-64 AppImage with the WebKit sandbox path fix in `src-tauri/target/release/bundle/appimage/`. Restic must be installed on the system and available on `PATH`. |
+| `npm run tauri -- build --bundles deb,rpm,appimage` | Build all three Linux formats. Run `npm run fix:appimage` afterward before distributing the AppImage. |
 | `npm run tauri -- build --bundles nsis` | Build a Windows setup executable (`-setup.exe`); run on Windows. |
 | `npm run tauri -- build --bundles msi` | Build a Windows MSI installer; run on Windows. |
 | `npm run tauri -- build --bundles nsis,msi` | Build both Windows installer formats; run on Windows. |
+
+Install `squashfs-tools` for AppImage packaging. Use `npm run build:appimage` for a standalone build. Raw Tauri builds skip the repair that restores WebKit’s system sandbox paths. Run `npm run fix:appimage` on the unsigned image before signing or generating checksums.
+
+Run `npm run test:appimage` with Restic, Bubblewrap, `xdg-dbus-proxy`, `webkit2gtk-driver`, Xvfb and `xauth` installed. It forces the WebKit sandbox on and exercises the packaged app with a disposable repository. The release workflow uses `APPIMAGE_EXTRACT_AND_RUN=1 RBACKUP_STARTUP_ONLY=1 npm run test:appimage` to check startup and sidebar interaction without a FUSE mount.
 
 Tauri build commands automatically build the frontend first. Desktop executables are written under `src-tauri/target/release/` (or `src-tauri/target/debug/` with `--debug`); packages are in the corresponding `bundle/` subdirectory. Package formats depend on the build platform and its installed prerequisites; run the Linux package commands on Linux.
 

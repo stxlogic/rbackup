@@ -3,6 +3,7 @@ import { backupOutcomes, backupOverdue, type BackupHistory } from "./backupHisto
 import { useEffect, useId, useRef, useState } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { getTauriVersion } from "@tauri-apps/api/app";
+import { version as appVersion } from "../package.json";
 import "./App.css";
 import { loadProfiles, type Profile } from "./profiles";
 import { isMissingRepository, pendingPasswordFile } from "./repositoryConnection";
@@ -951,6 +952,7 @@ function App() {
                 </svg> : "Search running · View results"}
             </button>}
             {!compact && <div className="sidebar-bottom">
+                <div>rbackup {appVersion}</div>
                 <div>Restic {resticVersion}</div>
                 <div>Tauri {tauriVersion}</div>
             </div>}

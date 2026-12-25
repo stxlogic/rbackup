@@ -23,7 +23,7 @@ Run these commands from the project root after installing the prerequisites and 
 
 Install `squashfs-tools` for AppImage packaging. Use `npm run build:appimage` for a standalone build. Raw Tauri builds skip the repair that restores WebKit’s system sandbox paths. Run `npm run fix:appimage` on the unsigned image before signing or generating checksums.
 
-Run `npm run test:appimage` with Restic, Bubblewrap, `xdg-dbus-proxy`, `webkit2gtk-driver`, Xvfb and `xauth` installed. It forces the WebKit sandbox on and exercises the packaged app with a disposable repository. The release workflow uses `APPIMAGE_EXTRACT_AND_RUN=1 RBACKUP_STARTUP_ONLY=1 npm run test:appimage` to check startup and sidebar interaction without a FUSE mount.
+Run `npm run test:appimage` with Restic, Bubblewrap, `xdg-dbus-proxy`, `webkit2gtk-driver`, Xvfb, `xauth` and `dbus-run-session` (Ubuntu package `dbus-daemon`) installed. The test starts a private D-Bus session inside Xvfb so desktop services use the virtual display. It forces the WebKit sandbox on and exercises the packaged app with a disposable repository. The release workflow uses `APPIMAGE_EXTRACT_AND_RUN=1 RBACKUP_STARTUP_ONLY=1 npm run test:appimage` to check startup and sidebar interaction without a FUSE mount.
 
 Tauri build commands automatically build the frontend first. Desktop executables are written under `src-tauri/target/release/` (or `src-tauri/target/debug/` with `--debug`); packages are in the corresponding `bundle/` subdirectory. Package formats depend on the build platform and its installed prerequisites; run the Linux package commands on Linux.
 

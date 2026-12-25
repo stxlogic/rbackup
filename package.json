@@ -13,7 +13,7 @@
     "build:deb": "tauri build --bundles deb",
     "build:appimage": "tauri build --bundles appimage && npm run fix:appimage",
     "fix:appimage": "bash scripts/fix-appimage.sh",
-    "test:appimage": "RBACKUP_APPIMAGE=1 xvfb-run -a node --test --test-force-exit tests/desktop-smoke.mjs",
+    "test:appimage": "RBACKUP_APPIMAGE=1 xvfb-run -a dbus-run-session -- node --test --test-force-exit tests/desktop-smoke.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

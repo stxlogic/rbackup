@@ -1356,6 +1356,9 @@ button:focus-visible {
         grid-column: 2 / -1;
     }
 
+    .profile-connection:has(+ .titlebar-connect) { grid-column: 1; }
+    .titlebar-connect { grid-area: 2 / 2; justify-self: start; }
+
     .profile-connection {
         grid-column: 1 / 3;
         grid-row: 2;
@@ -2257,6 +2260,12 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 
 
+.form-card:has(.repository-type) :is(input:not([type="checkbox"]), .themed-select-trigger)[disabled] {
+    color: var(--muted, #666);
+    -webkit-text-fill-color: currentColor;
+    opacity: 1;
+}
+
 .repository-password::placeholder {
     color: currentColor;
     opacity: 1;
@@ -2445,7 +2454,70 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     gap: 4px 12px;
 }
 
-.backup-tabs { margin-bottom: 8px; }
+.settings-tabs { margin-bottom: 8px; }
+
+.maintenance-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+}
+
+.maintenance-row > div:first-child { flex: 1 1 300px; }
+.maintenance-row p { margin-bottom: 0; }
+.maintenance-row .action-feedback { flex-basis: 100%; }
+
+.workspace [id^="maintenance-panel-"] .result-warning { color: var(--status-warning); }
+
+.repair-tools details {
+    border-top: 1px solid var(--line, #dfe6ef);
+}
+
+.repair-tools details[open] { padding-bottom: 18px; }
+.repair-tools details > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin: 3px -10px;
+    padding: 13px 10px;
+    border-radius: 7px;
+    list-style: none;
+    color: var(--ink, #202c40);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.repair-tools summary::-webkit-details-marker { display: none; }
+.repair-tools summary::after {
+    content: "";
+    flex: none;
+    width: 9px;
+    height: 9px;
+    margin-inline-end: 6px;
+    border-right: 2px solid;
+    border-bottom: 2px solid;
+    color: var(--muted, #586983);
+    transform: translateY(-2px) rotate(45deg);
+}
+
+.repair-tools details > summary:is(:hover, :focus-visible) {
+    background: var(--selected, #edf2fa);
+}
+
+.workspace .repair-tools details[open] > summary,
+.repair-tools summary:is(:hover, :focus-visible)::after {
+    color: var(--link, var(--primary-blue));
+}
+
+.repair-tools details[open] > summary::after {
+    color: inherit;
+    transform: translateY(2px) rotate(225deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .repair-tools summary::after { transition: transform 150ms ease-out; }
+}
 
 :root .workspace-tabs button[role="tab"] {
     background: transparent;
@@ -2807,13 +2879,6 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     grid-template-columns: minmax(0, 1fr) auto;
 }
 
-@media (720px < width <= 880px) {
-    .window-titlebar .repository-word { display: none; }
-    .window-titlebar .header-controls { gap: 6px; padding-right: 4px; }
-    .window-titlebar .profile-connection { padding-inline: 0; }
-    .window-titlebar .theme-picker { width: 36px; }
-}
-
 .custom-titlebar .titlebar-drag {
     flex: 0 0 0;
 }
@@ -2825,7 +2890,8 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
 }
 
 .window-titlebar .header-repository .themed-select-trigger,
-.window-titlebar .header-repository > button {
+.window-titlebar .header-repository > button,
+.window-titlebar .titlebar-connect {
     height: 34px;
     min-height: 34px;
 }
@@ -2841,6 +2907,14 @@ button:not(.workflow, .tree-name, .snapshot-metric) {
     border-radius: 0;
     width: 48px;
     height: 36px;
+}
+
+@media (720px < width <= 880px) {
+    .window-titlebar .repository-word { display: none; }
+    .window-titlebar .header-controls { gap: 4px; padding-right: 4px; }
+    .window-titlebar .profile-connection { padding-inline: 0; }
+    .window-titlebar .titlebar-connect { padding-inline: 2px; border: 0; background: transparent; text-decoration: underline; }
+    .window-titlebar .theme-picker { width: 36px; }
 }
 
 .custom-titlebar .app-shell > main > .workspace-header {

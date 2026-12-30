@@ -2,6 +2,26 @@
 
 See the [README](../README.md) for the backup and restore workflow.
 
+## Desktop configuration
+
+On Linux, packaged builds use `$XDG_CONFIG_HOME/rbackup/`, normally `~/.config/rbackup/`. On other desktop platforms the folder is `rbackup` under the platform configuration directory. The Tauri development server uses `rbackup-dev` and imports its own WebView data. Browser preview continues to use browser storage.
+
+| File | Contents |
+| --- | --- |
+| [profiles.json](../schemas/profiles.schema.json) | Profile IDs and names, ordered sources, exclusions and tags, one repository ID per profile and the schedule |
+| [repositories.json](../schemas/repositories.schema.json) | Stable repository configuration IDs, names, locations, credential file references, read-only flags and optional maintenance |
+| window-geometry.json | Normal window size and position |
+
+The first desktop launch imports the current WebView's profiles, preferences and pending credential references. It preserves profile IDs, reads existing schedules and copies valid legacy window geometry. The old files and WebView entries stay in place. The desktop app subsequently reads the native files, even when the profile list is empty. On a machine with existing profiles, `rbackup --migrate-config` runs the import in the desktop session and exits without opening a repository. Keep the original app identifier and use the same user account.
+
+Close the app before editing files. Back up and restore the two versioned documents together. Each profile's `repositoryIds` array must contain exactly one ID, and each repository must belong to exactly one profile. The configuration ID differs from the repository ID stored by Restic. Rust validates both documents locally. Validation errors stop loading before autosave, reconnect or scheduler synchronization. Correct the files and select **Retry**. If another editor changes the configuration while the app is running, copy any unsaved input before discarding edits and reloading.
+
+Keep the password files separately. A restored profile cannot use credentials missing from the new machine. Review the Schedule screen after restoring files. The installed scheduler controls execution. Copying a JSON file does not install a timer or update an existing service. Each scheduled run reads both files after waiting for other operations. Saved changes to sources, exclusions, tags, credentials, repository location and maintenance take effect on the next run, even with rbackup closed. A running backup keeps its original settings. Invalid or missing configuration stops the run. After upgrading from WebView storage, open rbackup once or run `rbackup --migrate-config` before the first scheduled backup.
+
+When editing both files externally, pause affected timers until both files are in place. A backup could otherwise read one old file and one new file. Setting `schedule.enabled` to false blocks a run. Use the app to install or reapply the OS trigger when changing the time, frequency or weekdays.
+
+Private preferences, a migration marker, and recovery data live under the app's local data directory in `settings/` (normally `~/.local/share/com.michael.backup-manager/settings/` on Linux). An interrupted pair of file writes is recovered on the next load. For manual recovery, close the app, preserve your current files, and check `previous.json` if present. Its top-level `profiles` and `repositories` values are the two previous complete documents, each with its own version. Restore each value to its corresponding file. A downgrade sees only pre-migration WebView data. Review installed schedules before using an older version.
+
 ## Remote repositories
 
 Remote backend support uses restic repository URLs and credentials inherited from the environment launching the desktop app. No provider-specific credential manager is included. Avoid credentials in URLs because profile metadata is stored unencrypted.
@@ -10,13 +30,13 @@ For AWS S3 or compatible storage, select **S3** under **Repository type** and en
 
 ## Read-only repositories
 
-Enable **Open repository in read-only mode** in Repository settings for each profile you want to protect. The switch waits for the scheduler to synchronize. If synchronization fails, the switch stays at its previous setting. Check the schedule before closing the app. Turning read-only mode off leaves the schedule disabled until you enable it again. The time and weekday settings are preserved.
+In Repository settings, select **Edit**, enable **Open repository in read-only mode** and select **Save**. The change takes effect after the scheduler synchronizes. Check the schedule before closing the app. Turning read-only mode off leaves the schedule disabled until you enable it again. The time and weekday settings are preserved.
 
 You can browse, search, mount, verify and restore to a separate local folder. These operations run without repository locks. Avoid pruning or repairing the repository from another client during a read. Backup settings remain visible and locked. Initialization, backup, lock cleanup, deletion, retention, pruning, repair and recovery are blocked.
 
 ## Repair and recovery
 
-Open **Maintenance → Repair and recovery** and run **Verify repository** first. Follow the Restic diagnostics: rebuild the index for index errors; enter the full damaged pack IDs reported by Restic before salvaging packs; preview snapshot repair before confirming it. Snapshot repair forgets the original damaged snapshots after creating repaired ones and can remove inaccessible files or directories. Recover creates a new snapshot from data not referenced by existing snapshots. Re-run an integrity check after repairs. Repair commands are serialized with other repository operations and use the active profile credential.
+Run an integrity check under **Maintenance → Manual** before opening **Repair and recovery**. Follow the Restic diagnostics: rebuild the index for index errors; enter the full damaged pack IDs reported by Restic before salvaging packs; preview snapshot repair before confirming it. Snapshot repair forgets the original damaged snapshots after creating repaired ones and can remove inaccessible files or directories. Recover creates a new snapshot from data not referenced by existing snapshots. Re-run an integrity check after repairs. Repair commands are serialized with other repository operations and use the active profile credential.
 
 SFTP connections use non-interactive SSH batch mode with strict host-key verification. Set up an SSH key or agent and verify the server's host key outside the app first; missing authentication or unknown/changed host keys fail in the app instead of asking for passwords or host approval. An encrypted SSH key must already be unlocked through an agent. The restic repository password and password file are separate from SSH authentication. These rules apply to stale-lock cleanup, manual backups, automatic maintenance and scheduled backups. On Windows, restic is launched without a console window; native Windows verification is still required for SSH subprocess behavior.
 
@@ -42,13 +62,13 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --lib mount::tests::rea
 
 Scheduled jobs always create snapshots; the manual backup dry-run checkbox does not affect them. Automatic maintenance runs after a successful backup when enabled for that profile. Backups run during your systemd user login session, even with the app closed. A persistent timer catches up once after missed runs when the user manager resumes; it does not replay each missed occurrence or wake a sleeping computer. Scheduling before login requires separately configuring systemd user lingering; the app does not change it. Local times and daylight-saving behavior follow systemd and the computer's timezone. Failed runs are recorded without automatic retries.
 
-Schedule metadata and the backup settings snapshot live in `~/.local/share/tauri-backup-manager/schedules/<profile-id>.json`, with mode 0600 inside an owner-only directory. Password text is never included. Last-run results are in `<profile-id>.status.json`. Other app processes share `~/.local/share/tauri-backup-manager/operation.lock`. Do not delete lock files while operations are running; locks are released by closing their descriptors.
+Schedule metadata and the Restic executable path live in `~/.local/share/tauri-backup-manager/schedules/<profile-id>.json`, with mode 0600 inside an owner-only directory. Password text is never included. Last-run results are in `<profile-id>.status.json`. Other app processes share `~/.local/share/tauri-backup-manager/operation.lock`. Do not delete lock files while operations are running; locks are released by closing their descriptors.
 
 Timers and services are named `tauri-backup-manager-<profile-id>.timer` and `.service` under `$XDG_CONFIG_HOME/systemd/user` (default `~/.config/systemd/user`). Saving validates the calendar with `systemd-analyze`, captures the absolute restic executable path, and installs/enables the timer. The service launches the app executable with `--scheduled-backup <profile-id>` before any GUI initialization. AppImages use the original AppImage path. Keep that executable installed at its saved location; after moving or deleting an app/build or restic installation, save schedules again. Linux development builds use the installed `/usr/bin/rbackup` for schedules and refuse to enable a timer if it is missing.
 
 Overview’s Health card shows failed or incomplete attempts for the active schedule with a short diagnostic and a shortcut to Logs. For incomplete backups, the card reports how many paths restic recorded as skipped and names an affected path when available. Backup separates the latest attempt from the last successful scheduled run. Logs shows the error above the journal. A systemd 203/EXEC failure means the runner could not launch and no snapshot was created. Check the executable and save the schedule from the installed application. The service also requests a desktop notification on failure, including launch failures, using `/usr/bin/notify-send` when available. Existing services gain notifications when the schedule is saved again.
 
-Read-only changes synchronize immediately. Other saved profile edits synchronize to the scheduled configuration after a short delay; invalid backup settings disable the timer. The currently running backup uses its loaded settings; later runs use the updated profile. Disabling or removing a schedule stops its timer and service first. Removing a profile deletes its rbackup-managed password file when no other profile uses it. Repository data and external password files are preserved. Installation errors restore previous configuration where possible and report recovery errors explicitly.
+Saving read-only mode or invalid backup settings disables the timer. The currently running backup uses its loaded settings; later runs use the updated profile. Disabling or removing a schedule stops its timer and service first. Removing a profile deletes its rbackup-managed password file when no other profile uses it. Repository data and external password files are preserved. Installation errors restore previous configuration where possible and report recovery errors explicitly.
 
 Scheduled remote backups inherit the **systemd user manager environment**, which may differ from the desktop app or terminal environment. SSH agents, remote provider credentials, and mount availability must work in that session. Missing mounts, unreadable password files, and external active repository locks cause a visible failure; no force-unlock is used. Scheduled cancellation uses SIGINT with a ten-second grace period before forced termination, and service shutdown has a fifteen-second limit. Completed changes are not rolled back.
 
@@ -68,13 +88,13 @@ In **Repository**, test the repository connection. In **Backup → Backup schedu
 
 The app shows the next run, active state, last result, and recent output from the latest run. **Cancel scheduled backup** requests cancellation through the app so the headless runner can stop its restic child. Profile changes update future runs. Invalid settings disable the task, and removing a profile removes its task.
 
-Tasks appear in the Task Scheduler Library as `tauri-backup-manager-<user-SID>-<profile-id>`. Schedule settings, results, and logs are stored under `%LOCALAPPDATA%\tauri-backup-manager\schedules`. The schedule stores the password-file path and the absolute restic executable path. Turn the schedule off and back on after moving the app or restic.
+Tasks appear in the Task Scheduler Library as `tauri-backup-manager-<user-SID>-<profile-id>`. Schedule settings, results, and logs are stored under `%LOCALAPPDATA%\tauri-backup-manager\schedules`. The schedule stores the absolute Restic executable path. The runner reads the password-file path from the repository configuration. Turn the schedule off and back on after moving the app or restic.
 
 To verify a Windows installation, use a disposable repository and save a schedule. Close the app, select the matching task in Task Scheduler, and click **Run**. Reopen the app to verify the result, output, and snapshot. For a longer run, verify cancellation in the app, then disable the schedule and remove the test profile.
 
 ## Automatic maintenance
 
-In **Maintenance → Automatic maintenance**, enable **After each successful backup** for the selected repository. Choose the retention counts (initially 3 last, 7 daily, 4 weekly, and 6 monthly) and optionally enable reading all backup data during the integrity check. Settings save automatically and synchronize to existing scheduled jobs; existing profiles start with automatic maintenance off.
+In **Maintenance → Automatic**, enable **After each successful backup** for the selected repository. Choose the retention counts (initially 3 last, 7 daily, 4 weekly, and 6 monthly) and optionally enable reading all backup data during the integrity check. Settings save automatically and apply to the next scheduled run. Existing profiles start with automatic maintenance off.
 
 After a successful manual or scheduled backup, the app runs `restic check`, then `restic forget` with the saved automatic retention policy, then `restic prune`. This policy is separate from the manual retention preview controls. Automatic retention deletes snapshots outside the policy and pruning reclaims their unreferenced data. At least one retention count must be positive; invalid policies stop the operation before backup begins. Check uses metadata validation unless reading all data is enabled.
 

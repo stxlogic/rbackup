@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import type { Profile } from "./profiles";
 import { defaultSchedule, formatBackupStepTime, scheduledFailure, lastSuccess, scheduledBackupProgress, schedulerAction, type Schedule, type ScheduleStatus } from "./scheduler";
+import { recordSchedule } from "./configuration";
 import OperationOutput from "./OperationOutput";
 import ThemedSelect from "./ThemedSelect";
 
@@ -55,7 +56,7 @@ export default function SchedulePanel({ profile, busy, beforeSave, showLogs, ope
         saves.current = saves.current.then(async () => {
             try {
                 await beforeSave();
-                await schedulerAction("save", profile.id, profile, next);
+                await recordSchedule(profile.id, next);
             } catch (error) {
                 if (current === revision.current) setError(String(error));
             } finally {

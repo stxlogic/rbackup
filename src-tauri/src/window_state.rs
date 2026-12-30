@@ -49,15 +49,27 @@ struct SavedWindow {
     geometry: Mutex<Geometry>,
 }
 
-/// Restore once before showing; persist normal geometry changes without querying size on shutdown.
-pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // A separate format intentionally ignores the plugin's physical-pixel cache.
-    let path = app.path().app_config_dir()?.join("window-geometry.json");
-    let mut geometry = std::fs::read(&path)
+fn load_geometry(path: &std::path::Path, legacy: &std::path::Path) -> Result<Geometry, String> {
+    let exists = path.try_exists().map_err(|e| e.to_string())?;
+    let geometry = std::fs::read(if exists { path } else { legacy })
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Geometry>(&bytes).ok())
         .filter(Geometry::valid)
         .unwrap_or_default();
+    if !exists {
+        crate::scheduler::write_json(path, &geometry)?;
+    }
+    Ok(geometry)
+}
+
+/// Restore once before showing; persist normal geometry changes without querying size on shutdown.
+pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // A separate format intentionally ignores the plugin's physical-pixel cache.
+    let directory = crate::config::directory(tauri::is_dev())?;
+    crate::scheduler::private_directory(&directory)?;
+    let path = directory.join("window-geometry.json");
+    let legacy = app.path().app_config_dir()?.join("window-geometry.json");
+    let mut geometry = load_geometry(&path, &legacy)?;
     let monitors = app.available_monitors().unwrap_or_default();
     let target = geometry
         .position
@@ -162,6 +174,10 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         path,
         geometry: Mutex::new(geometry),
     });
+    // Migration uses the original WebView origin without displaying or resizing a window.
+    if crate::config::migration_only() {
+        return Ok(());
+    }
     let observed = window.clone();
     window.on_window_event(move |event| observe(&observed, event));
     window.show()?;
@@ -259,16 +275,7 @@ fn observe(window: &WebviewWindow, event: &WindowEvent) {
     if *geometry != previous || matches!(event, WindowEvent::CloseRequested { .. }) {
         // Save events immediately, so dev-server restarts and process exits cannot lose a resize.
         // Never query native dimensions during close/destroy, when they can be stale.
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            std::fs::create_dir_all(saved.path.parent().ok_or("Missing config directory")?)?;
-            let temporary = saved
-                .path
-                .with_extension(format!("{}.tmp", std::process::id()));
-            std::fs::write(&temporary, serde_json::to_vec_pretty(&*geometry)?)?;
-            std::fs::rename(temporary, &saved.path)?;
-            Ok(())
-        })();
-        if let Err(error) = result {
+        if let Err(error) = crate::scheduler::write_json(&saved.path, &*geometry) {
             eprintln!("Could not save window geometry: {error}");
         }
     }
@@ -277,6 +284,25 @@ fn observe(window: &WebviewWindow, event: &WindowEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn migrates_window_once_without_changing_original() {
+        let dir = std::env::temp_dir().join(format!("rbackup-window-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let old = dir.join("old.json");
+        let new = dir.join("new.json");
+        let original = Geometry {
+            width: 1234.,
+            ..Geometry::default()
+        };
+        crate::scheduler::write_json(&old, &original).unwrap();
+        let bytes = std::fs::read(&old).unwrap();
+        assert_eq!(load_geometry(&new, &old).unwrap().width, 1234.);
+        crate::scheduler::write_json(&new, &Geometry::default()).unwrap();
+        assert_eq!(load_geometry(&new, &old).unwrap().width, 1100.);
+        assert_eq!(std::fs::read(&old).unwrap(), bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn discards_legacy_geometry_that_may_contain_a_maximized_size() {
         let legacy: Geometry =

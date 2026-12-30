@@ -66,7 +66,7 @@ pub(super) fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), St
             &path,
             &Job {
                 calendar_since,
-                profile,
+                profile: (&profile).into(),
                 schedule,
                 restic_path: previous.map(|job| job.restic_path).unwrap_or_default(),
             },
@@ -78,7 +78,7 @@ pub(super) fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), St
     let executable = app_executable()?;
     let job = Job {
         calendar_since,
-        profile,
+        profile: (&profile).into(),
         schedule,
         restic_path: resolve_restic()?,
     };

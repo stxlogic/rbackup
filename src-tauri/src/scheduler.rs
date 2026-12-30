@@ -25,7 +25,7 @@ pub use windows::{cancel, status};
 #[cfg(windows)]
 use windows::{notify_failure, remove_locked, save_locked, stop, write_output};
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
     pub id: String,
@@ -67,11 +67,32 @@ impl Default for Schedule {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Job {
-    profile: Profile,
+    profile: JobIdentity,
     schedule: Schedule,
     restic_path: PathBuf,
     #[serde(default)]
     calendar_since: Option<u64>,
+}
+
+// Legacy jobs contain a full profile here. Keep only the identity used for
+// schedule history. Backup inputs always come from the current catalog.
+#[derive(Clone, Deserialize, Serialize)]
+struct JobIdentity {
+    id: String,
+    // Linux development schedules can launch the installed executable.
+    #[serde(default = "tauri::is_dev")]
+    dev: bool,
+    repository: String,
+}
+
+impl From<&Profile> for JobIdentity {
+    fn from(profile: &Profile) -> Self {
+        Self {
+            id: profile.id.clone(),
+            dev: tauri::is_dev(),
+            repository: profile.repository.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -243,6 +264,10 @@ fn read_job(id: &str) -> Result<Option<Job>, String> {
     }
 }
 
+pub(crate) fn installed_schedule(id: &str) -> Result<Option<Schedule>, String> {
+    Ok(read_job(id)?.map(|job| job.schedule))
+}
+
 fn calendar_since(previous: Option<&Job>, profile: &Profile, schedule: &Schedule) -> Option<u64> {
     schedule.enabled.then(|| {
         previous
@@ -332,7 +357,7 @@ const WEEKDAYS: [&str; 7] = [
     "Sunday",
 ];
 
-fn schedule_days(schedule: &Schedule) -> Result<Vec<&'static str>, String> {
+pub(crate) fn schedule_days(schedule: &Schedule) -> Result<Vec<&'static str>, String> {
     let bytes = schedule.time.as_bytes();
     if bytes.len() != 5
         || bytes[2] != b':'
@@ -559,7 +584,7 @@ fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), String> {
         }
         let job = Job {
             calendar_since,
-            profile,
+            profile: (&profile).into(),
             schedule,
             restic_path: old.map(|j| j.restic_path).unwrap_or_default(),
         };
@@ -572,7 +597,7 @@ fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), String> {
     let (service, timer) = units(id, &schedule, &app_executable()?)?;
     let job = Job {
         calendar_since,
-        profile: profile.clone(),
+        profile: (&profile).into(),
         schedule,
         restic_path: resolve_restic()?,
     };
@@ -622,28 +647,45 @@ fn stop(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Sync saved profile metadata without changing its schedule. Invalid profiles disable timers first.
-pub fn sync(profile: Profile) -> Result<(), String> {
+/// Hold the scheduler lock while the configuration store stages the matching schedule.
+/// Apply the job update only after both configuration files have been verified.
+pub(crate) fn sync_with(
+    profile: Profile,
+    commit: impl FnOnce(&Schedule, &dyn Fn() -> Result<(), String>) -> Result<(), String>,
+) -> Result<Option<String>, String> {
     let _lock = management_lock()?;
-    let Some(mut job) = read_job(&profile.id)? else {
-        return Ok(());
+    let mut job =
+        read_job(&profile.id)?.ok_or("The installed schedule changed. Reload and retry.")?;
+    let invalid = if job.schedule.enabled {
+        validate_backup(&profile).err()
+    } else {
+        None
     };
-    if job.schedule.enabled
-        && let Err(error) = validate_backup(&profile)
-    {
-        stop(&profile.id)?;
+    if invalid.is_some() {
         job.schedule.enabled = false;
-        job.calendar_since = None;
-        job.profile = profile;
-        write_json(&job_path(&job.profile.id)?, &job)?;
-        if job.profile.read_only {
-            return Ok(());
-        }
-        return Err(format!("Schedule disabled: {error}"));
     }
     job.calendar_since = calendar_since(Some(&job), &profile, &job.schedule);
-    job.profile = profile;
-    write_json(&job_path(&job.profile.id)?, &job)
+    job.profile = (&profile).into();
+    commit(&job.schedule, &|| {
+        if invalid.is_some() {
+            stop(&job.profile.id)?;
+        }
+        write_json(&job_path(&job.profile.id)?, &job)
+    })?;
+    Ok(invalid
+        .filter(|_| !profile.read_only)
+        .map(|error| format!("Schedule disabled: {error}")))
+}
+
+#[cfg(test)]
+fn sync(profile: Profile) -> Result<(), String> {
+    if installed_schedule(&profile.id)?.is_none() {
+        return Ok(());
+    }
+    match sync_with(profile, |_, apply| apply())? {
+        Some(warning) => Err(warning),
+        None => Ok(()),
+    }
 }
 
 /// Disable and stop both units before removing configuration; never delete repository/password data.
@@ -986,8 +1028,11 @@ fn run_job(id: &str) -> Result<i32, String> {
         if !current.schedule.enabled {
             return Ok(130);
         }
-        repository = current.profile.repository.clone();
-        validate_backup(&current.profile)?;
+        let Some(profile) = crate::config::scheduled_profile(id, current.profile.dev)? else {
+            return Ok(130);
+        };
+        repository = profile.repository.clone();
+        validate_backup(&profile)?;
         if !executable(&current.restic_path) {
             return Err("Saved restic executable is unavailable. Save the schedule again.".into());
         }
@@ -996,9 +1041,9 @@ fn run_job(id: &str) -> Result<i32, String> {
         state.step_started = Some(now());
         state.message = "Preparing backup.".into();
         write_json(&state_file, &state)?;
-        println!("Scheduled backup started: {}", current.profile.name);
+        println!("Scheduled backup started: {}", profile.name);
         let result = restic::execute_job(
-            &request(&current.profile)?,
+            &request(&profile)?,
             &restic::SIGNAL_CANCELLED,
             |request, args| {
                 if request.operation != "stats" {
@@ -1287,13 +1332,14 @@ mod tests {
         assert_eq!(request.excludes, ["*.tmp"]);
         assert_eq!(request.tags, ["daily", "local"]);
         let job = Job {
-            profile,
+            profile: (&profile).into(),
             schedule: Schedule::default(),
             calendar_since: None,
             restic_path: "/usr/bin/restic".into(),
         };
         let json = serde_json::to_string(&job).unwrap();
         assert!(!json.contains("must-not-persist"));
+        assert!(!json.contains("passwordFile"));
         assert!(!json.contains("\"password\":"));
         write_json(&path, &job).unwrap();
         let restored: Job = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -1330,14 +1376,14 @@ mod tests {
             let mut edited = profile.clone();
             edited.tags = "edited".into();
             sync(edited.clone()).unwrap();
-            assert_eq!(
-                read_job(&profile.id).unwrap().unwrap().profile.tags,
-                "edited"
+            assert!(
+                !fs::read_to_string(job_path(&profile.id).unwrap())
+                    .unwrap()
+                    .contains("edited")
             );
             edited.read_only = true;
             sync(edited.clone()).unwrap();
             let paused = read_job(&profile.id).unwrap().unwrap();
-            assert!(paused.profile.read_only);
             assert!(!paused.schedule.enabled);
             assert_eq!(paused.schedule.time, schedule.time);
             edited.read_only = false;

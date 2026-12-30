@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "home",
+      "name": "Home",
+      "repositoryIds": ["nas"],
+      "sourceFiles": ["/home/example/Documents", "/home/example/Pictures"],
+      "excludeFiles": ["**/.cache"],
+      "tags": ["home"],
+      "schedule": {
+        "enabled": false,
+        "frequency": "daily",
+        "time": "03:00",
+        "weekdays": [0]
+      }
+    },
+    {
+      "id": "projects",
+      "name": "Projects",
+      "repositoryIds": ["remote"],
+      "sourceFiles": ["/home/example/source"],
+      "excludeFiles": ["**/node_modules"],
+      "tags": ["work"],
+      "schedule": {
+        "enabled": false,
+        "frequency": "weekly",
+        "time": "04:00",
+        "weekdays": [1]
+      }
+    }
+  ]
+}

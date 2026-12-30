@@ -19,17 +19,21 @@ fn managed_directory(base: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-/// Remove only regular credential files in the app's own password directory.
-pub fn remove_managed(base: &std::path::Path, path: &std::path::Path) -> Result<(), String> {
-    use std::{fs, io::ErrorKind};
-
-    let directory = managed_directory(base);
+pub(crate) fn is_managed_path(base: &std::path::Path, path: &std::path::Path) -> bool {
     let valid_name = path.extension().is_some_and(|ext| ext == "password")
         && path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .is_some_and(valid_id);
-    if path.parent() != Some(directory.as_path()) || !valid_name {
+    path.parent() == Some(managed_directory(base).as_path()) && valid_name
+}
+
+/// Remove only regular credential files in the app's own password directory.
+pub fn remove_managed(base: &std::path::Path, path: &std::path::Path) -> Result<(), String> {
+    use std::{fs, io::ErrorKind};
+
+    let directory = managed_directory(base);
+    if !is_managed_path(base, path) {
         return Ok(());
     }
     let remove = || -> std::io::Result<()> {

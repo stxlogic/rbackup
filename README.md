@@ -12,15 +12,15 @@ Download a package for your platform from [GitHub Releases](https://github.com/s
 2. Open **Backup** and enter one absolute source path per line. Add excludes or tags as needed. Turn on **Dry run** and select **Preview backup** to see what would be backed up. Turn it off and select **Back up now** to create a snapshot.
 3. Open **Snapshots**. Use a snapshot’s actions menu to **Browse / restore**, or use file search to find matches across snapshots by name, wildcard, or regular expression. Select the files or folders to restore and enter a new or empty absolute destination directory. Restic verifies restored content and the app preserves existing files.
 4. Use **Repository health** to check the repository structure or verify all stored data. Full verification can take much longer. Snapshot-specific checks in the row actions menu require Restic 0.19 or later.
-5. In **Maintenance**, preview retention before applying it. Prune separately to reclaim space from unreferenced data. **Logs** shows operation output and scheduled-run results for the selected profile.
+5. In **Maintenance → Manual**, preview retention before applying it. Prune separately to reclaim space from unreferenced data. **Logs** shows operation output and scheduled-run results for the selected profile.
 
-Profile settings save automatically. After a successful connection, rbackup stores a supplied password in private local storage for later use. Keep an independent copy of the repository password. For S3, SFTP, and other remote backends, configure credentials for the desktop app and, if applicable, the scheduled account. See [remote repository setup](docs/operations.md#remote-repositories).
+For an existing repository, select **Edit**. Use **Save** for a name or read-only change, **Connect repository** to verify a changed location or password, or **Cancel** to discard edits. Desktop profiles are stored in `profiles.json` and `repositories.json` under `~/.config/rbackup/` on Linux. The first launch imports existing WebView profiles. See [configuration and recovery](docs/operations.md#desktop-configuration). After a successful connection, rbackup stores a supplied password in private local storage for later use. Keep an independent copy of the repository password. For S3, SFTP, and other remote backends, configure credentials for the desktop app and, if applicable, the scheduled account. See [remote repository setup](docs/operations.md#remote-repositories).
 
 ## Schedule backups
 
 In **Backup → Backup schedule**, choose a daily or weekly time and enable the schedule after connecting the repository. Jobs can run with the app closed through systemd user timers on Linux, Task Scheduler on Windows, or launchd on macOS. The schedule panel shows run status and recent output.
 
-**Maintenance → Automatic maintenance** can run an integrity check, retention, and pruning after successful backups. Review the retention counts before enabling it. See [scheduling and maintenance details](docs/operations.md) for platform setup, missed runs, and troubleshooting.
+**Maintenance → Automatic** can run an integrity check, retention, and pruning after successful backups. Review the retention counts before enabling it. See [scheduling and maintenance details](docs/operations.md) for platform setup, missed runs, and troubleshooting.
 
 ## Run from source
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatOperationOutput } from "../src/formatOperationOutput.ts";
+import { formatOperationOutput, retentionSummary } from "../src/formatOperationOutput.ts";
 
 test("formats mixed Restic output and journal entries without losing errors", () => {
     const formatted = formatOperationOutput([
@@ -68,4 +68,12 @@ test("scheduled logs separate runs with one blank line", () => {
         const expected = [...lines].reverse().join("\n");
         assert.equal(formatOperationOutput([...lines, ...lines].join("\n"), true), expected + "\n\n" + expected);
     }
+});
+
+
+test("retention preview counts removals across groups and avoids guessing on unknown output", () => {
+    assert.equal(retentionSummary('[{"remove":null}]'), "No snapshots would be removed.");
+    assert.equal(retentionSummary('[{"remove":[{}]}]'), "1 snapshot would be removed.");
+    assert.equal(retentionSummary('[{"remove":[{},{}]},{"remove":[{}]}]'), "3 snapshots would be removed.");
+    assert.match(retentionSummary('[{"unknown":true}]'), /Logs/);
 });

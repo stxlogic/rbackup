@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "repositories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "passwordFile": {
+            "type": "string"
+          },
+          "managedPassword": {
+            "type": "boolean"
+          },
+          "noPassword": {
+            "type": "boolean"
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "maintenance": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "keepLast": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "keepDaily": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "keepWeekly": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "keepMonthly": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "readData": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "keepLast",
+              "keepDaily",
+              "keepWeekly",
+              "keepMonthly",
+              "readData"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "location",
+          "passwordFile",
+          "managedPassword",
+          "noPassword",
+          "readOnly"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "noPassword": {
+                  "const": true
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passwordFile": {
+                  "const": ""
+                },
+                "managedPassword": {
+                  "const": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "managedPassword": {
+                  "const": true
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passwordFile": {
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "version",
+    "repositories"
+  ]
+}

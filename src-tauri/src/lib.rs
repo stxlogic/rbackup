@@ -1,7 +1,13 @@
 use tauri::Manager;
 
+fn context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod backup_history;
+#[cfg(desktop)]
+mod config;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod coordination;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -41,40 +47,30 @@ pub fn headless(args: &[String]) -> Option<i32> {
 /// Manage desktop schedules off the IPC thread. Password text is never accepted here.
 #[tauri::command]
 async fn scheduler_action(
+    app: tauri::AppHandle,
     action: String,
     profile_id: String,
-    profile: Option<serde_json::Value>,
-    schedule: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
         tauri::async_runtime::spawn_blocking(move || {
             match action.as_str() {
                 "status" => {
-                    return serde_json::to_value(scheduler::status(&profile_id)?)
-                        .map_err(|e| e.to_string());
+                    let mut status = scheduler::status(&profile_id)?;
+                    if status.schedule.enabled && !config::schedule_enabled(&app, &profile_id)? {
+                        status.schedule.enabled = false;
+                        status.next_run.clear();
+                    }
+                    return serde_json::to_value(status).map_err(|e| e.to_string());
                 }
                 "last_run" => {
-                    return scheduler::run_summary(&profile_id);
+                    let mut summary = scheduler::run_summary(&profile_id)?;
+                    if summary["enabled"] == true && !config::schedule_enabled(&app, &profile_id)? {
+                        summary["enabled"] = false.into();
+                    }
+                    return Ok(summary);
                 }
                 "cancel" => scheduler::cancel(&profile_id)?,
-                "remove" => scheduler::remove(&profile_id)?,
-                "save" | "sync" => {
-                    let profile: scheduler::Profile =
-                        serde_json::from_value(profile.ok_or("Profile is required.")?)
-                            .map_err(|e| e.to_string())?;
-                    if profile.id != profile_id {
-                        return Err("Profile ID mismatch.".into());
-                    }
-                    if action == "sync" {
-                        scheduler::sync(profile)?;
-                    } else {
-                        let schedule =
-                            serde_json::from_value(schedule.ok_or("Schedule is required.")?)
-                                .map_err(|e| e.to_string())?;
-                        scheduler::save(profile, schedule)?;
-                    }
-                }
                 _ => return Err("Unsupported scheduler action.".into()),
             }
             Ok(serde_json::Value::Null)
@@ -84,8 +80,8 @@ async fn scheduler_action(
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        let _ = (profile_id, profile, schedule);
-        if matches!(action.as_str(), "sync" | "remove" | "last_run") {
+        let _ = (app, profile_id);
+        if action == "last_run" {
             return Ok(serde_json::Value::Null);
         }
         Err("Scheduled backups require Linux systemd user services, macOS launchd, or Windows Task Scheduler. Manual backups remain available.".into())
@@ -353,6 +349,10 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
+            #[cfg(desktop)]
+            config::load_configuration,
+            #[cfg(desktop)]
+            config::save_configuration,
             snapshot_mount,
             snapshot_mount_entries,
             run_restic,
@@ -367,7 +367,7 @@ pub fn run() {
             cancel_restic,
             scheduler_action
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while building tauri application")
         .run(|app, event| {
             #[cfg(any(target_os = "linux", target_os = "macos"))]

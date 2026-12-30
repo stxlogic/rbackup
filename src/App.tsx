@@ -5,13 +5,15 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { getTauriVersion } from "@tauri-apps/api/app";
 import { version as appVersion } from "../package.json";
 import "./App.css";
-import { loadProfiles, type Profile } from "./profiles";
+import type { Profile } from "./profiles";
+import { settings, flushConfiguration, persistProfiles, autosave, retryConfiguration, onStorageError } from "./configuration";
 import { isMissingRepository, pendingPasswordFile } from "./repositoryConnection";
 import { CheckMenu, type HealthCheck } from "./HealthStatus";
 import SnapshotSearch from "./SnapshotSearch";
 import SnapshotBrowser, { type Entry, type SearchResult, type Snapshot } from "./SnapshotBrowser";
 import SchedulePanel from "./SchedulePanel";
 import OperationOutput from "./OperationOutput";
+import { retentionSummary } from "./formatOperationOutput";
 import RcloneSetup from "./RcloneSetup";
 import RepositoryDialog from "./RepositoryDialog";
 import SftpSetup from "./SftpSetup";
@@ -53,15 +55,6 @@ function getRepositoryType(location: string): RepositoryType {
 
 /** Create a new repository profile with a random UUID and empty connection and backup settings. */
 const blank = (): Profile => ({ id: crypto.randomUUID(), name: "My repository", repository: "", passwordFile: "", sources: "", excludes: "", tags: "" });
-/** Load saved profiles. Return a blank profile if none exist or storage, JSON parsing, or validation fails. */
-function load(): Profile[] {
-    try {
-        const profiles = loadProfiles(localStorage);
-        return profiles.length ? profiles : [blank()];
-    } catch {
-        return [blank()];
-    }
-}
 /** Split multiline source paths, excludes, or tags into trimmed, nonempty strings. */
 const lines = (s: string) => s.split("\n").map(s => s.trim()).filter(Boolean);
 /** Format a byte count using B, KB, MB, or GB with powers of 1024. */
@@ -70,6 +63,43 @@ const size = (n = 0) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixe
 const backupViews = [
     ["backup", "Backup"],
     ["schedule", "Backup Schedule"],
+] as const;
+
+const maintenanceViews = [
+    ["manual", "Manual"],
+    ["automatic", "Automatic"],
+    ["repair", "Repair and recovery"],
+] as const;
+
+function WorkspaceTabs<T extends string>({ name, views, selected, onSelect, busy }: {
+    name: string;
+    views: readonly (readonly [T, string])[];
+    selected: T;
+    onSelect: (view: T) => void;
+    busy: boolean;
+}) {
+    const prefix = name.toLowerCase();
+    const count = views.length;
+    return <div className="workspace-tabs settings-tabs" role="tablist" aria-label={name + " views"}>
+        {views.map(([view, label], index) => <button key={view} type="button" role="tab"
+            id={`${prefix}-tab-${view}`} aria-controls={`${prefix}-panel-${view}`} aria-selected={selected === view}
+            tabIndex={selected === view ? 0 : -1} aria-disabled={busy && selected !== view || undefined}
+            onClick={() => { if (!busy) onSelect(view); }}
+            onKeyDown={event => {
+                const next = ({ ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count,
+                    Home: 0, End: count - 1 } as Record<string, number>)[event.key];
+                if (next === undefined) return;
+                event.preventDefault();
+                if (busy) return;
+                const [nextView] = views[next];
+                onSelect(nextView);
+                document.getElementById(`${prefix}-tab-${nextView}`)?.focus();
+            }}>{label}</button>)}
+    </div>;
+}
+
+const retentionFields = [
+    ["keepLast", "Keep last"], ["keepDaily", "Daily"], ["keepWeekly", "Weekly"], ["keepMonthly", "Monthly"],
 ] as const;
 
 const snapshotViews = [
@@ -141,10 +171,13 @@ function ThemePicker({ theme, onChange }: { theme: Theme; onChange: (value: Them
 }
 
 /** Render the desktop workspace and own theme, profiles, connection, operation, snapshot, restore, and retention state. Browser mode previews the interface without executing restic. */
-function App() {
+function App({ initialProfiles }: { initialProfiles: Profile[] }) {
+    const [storageError, setStorageError] = useState("");
+    const [scheduleWarning, setScheduleWarning] = useState("");
+    useEffect(() => onStorageError(setStorageError, setScheduleWarning), []);
     const [theme, setTheme] = useState<Theme>(() => {
         try {
-            const saved = localStorage.getItem("restic-theme");
+            const saved = settings.getItem("restic-theme");
             return saved && Object.keys(themes).includes(saved) ? saved as Theme : "system";
         } catch { return "system"; }
     });
@@ -159,34 +192,36 @@ function App() {
     }, []);
     useEffect(() => {
         document.documentElement.dataset.theme = resolvedTheme;
-        try { localStorage.setItem("restic-theme", theme); } catch { /* Theme still works without storage. */ }
+        try { settings.setItem("restic-theme", theme); } catch { /* Theme still works without storage. */ }
     }, [resolvedTheme, theme]);
-    const [profiles, setProfiles] = useState<Profile[]>(load);
+    const [profiles, setProfiles] = useState<Profile[]>(() => initialProfiles.length ? initialProfiles : [blank()]);
     const [active, setActive] = useState(() => {
         try {
-            const saved = localStorage.getItem("restic-active-profile");
+            const saved = settings.getItem("restic-active-profile");
             return profiles.find(p => p.id === saved)?.id ?? profiles[0].id;
         } catch { return profiles[0].id; }
     });
-    useEffect(() => {
-        try { localStorage.setItem("restic-active-profile", active); } catch { /* Selection still works without storage. */ }
-    }, [active]);
     const profile = profiles.find(p => p.id === active) ?? profiles[0];
+    const configured = !!profile.repository.trim();
+    useEffect(() => {
+        if (!configured) return;
+        try { settings.setItem("restic-active-profile", active); } catch { /* Selection still works without storage. */ }
+    }, [active, configured]);
     const repositoryKey = JSON.stringify([profile.id, profile.repository]);
     const [healthRepository, setHealthRepository] = useState<{ key: string; id?: string }>();
     const repositoryId = healthRepository?.key === repositoryKey ? healthRepository.id : rememberedRepositoryId();
     function rememberedRepositoryId() {
         try {
-            const [location, id] = JSON.parse(localStorage.getItem(`restic-repository-id:${profile.id}`) ?? "[]");
+            const [location, id] = JSON.parse(settings.getItem(`restic-repository-id:${profile.id}`) ?? "[]");
             if (location === profile.repository && typeof id === "string" && /^[a-f0-9]{64}$/i.test(id)) return id;
         } catch { /* Reconnecting can recover the repository ID. */ }
     }
-    function rememberRepositoryId(id?: string) {
-        setHealthRepository({ key: repositoryKey, id });
+    function rememberRepositoryId(id?: string, repository = profile.repository, profileId = profile.id) {
+        setHealthRepository({ key: JSON.stringify([profileId, repository]), id });
         try {
-            const key = `restic-repository-id:${profile.id}`;
-            if (id) localStorage.setItem(key, JSON.stringify([profile.repository, id]));
-            else localStorage.removeItem(key);
+            const key = `restic-repository-id:${profileId}`;
+            if (id) settings.setItem(key, JSON.stringify([repository, id]));
+            else settings.removeItem(key);
         } catch { /* The current session can still read saved stats. */ }
     }
     const [savedHealth, setSavedHealth] = useState<{ id: string; value: RepositoryHealth }>();
@@ -225,18 +260,19 @@ function App() {
     const lastBackup = currentHistory?.value?.history.lastSuccess;
     const overdue = currentHistory?.value ? backupOverdue(currentHistory.value) : false;
     const [backupView, setBackupView] = useState<typeof backupViews[number][0]>("backup");
+    const [maintenanceView, setMaintenanceView] = useState<typeof maintenanceViews[number][0]>("manual");
     const mobileMenu = useRef<HTMLDialogElement>(null);
     const pageHeading = useRef<HTMLHeadingElement>(null);
     const repositorySettings = useRef<HTMLElement>(null);
     const repositoryName = useRef<HTMLInputElement>(null);
     const mainContent = useRef<HTMLDivElement>(null);
     const [compactSidebar, setCompactSidebar] = useState(() => {
-        try { return localStorage.getItem("restic-compact-sidebar") === "true"; }
+        try { return settings.getItem("restic-compact-sidebar") === "true"; }
         catch { return false; }
     });
     function toggleSidebar() {
         setCompactSidebar(!compactSidebar);
-        try { localStorage.setItem("restic-compact-sidebar", String(!compactSidebar)); }
+        try { settings.setItem("restic-compact-sidebar", String(!compactSidebar)); }
         catch { /* The toolbar still works for this session. */ }
     }
     const [menuOpen, setMenuOpen] = useState(false);
@@ -271,7 +307,17 @@ function App() {
     const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
     const [connected, setConnected] = useState(false);
     const [selectedRepositoryType, setSelectedRepositoryType] = useState<RepositoryType>();
-    const savedRepositoryType = getRepositoryType(profile.repository);
+    const [draft, setDraft] = useState<Profile>();
+    const adding = !!draft && draft.id !== profile.id;
+    const editing = !!draft || !configured;
+    const form = draft ?? profile;
+    const location = form.repository;
+    const switching = location !== profile.repository;
+    const editButton = useRef<HTMLButtonElement>(null);
+    const passwordInput = useRef<HTMLInputElement>(null);
+    const metadataChanged = form.name !== profile.name || form.readOnly !== profile.readOnly;
+    const needsProbe = !configured || adding || switching || !!password || (!connected && !metadataChanged);
+    const savedRepositoryType = getRepositoryType(location);
     const repositoryType = selectedRepositoryType ?? savedRepositoryType;
     const locationMatchesType = repositoryType === savedRepositoryType;
     const createDialog = useRef<HTMLDialogElement>(null);
@@ -282,16 +328,21 @@ function App() {
     const [pruneConfirmation, setPruneConfirmation] = useState("");
     const connectionPending = useRef(false);
     const stagedPassword = useRef<{ profileId: string; repository: string; password: string; path: string } | null>(null);
-    const pendingPasswordKey = `restic-pending-password:${profile.id}`;
-    const pendingFile = pendingPasswordFile(localStorage.getItem(pendingPasswordKey), profile.repository);
-    const availablePassword = pendingFile || profile.passwordFile;
+    // Unsaved profiles have no durable ID. Recover interrupted setup by exact location.
+    const pendingPasswordKey = adding || !configured
+        ? `restic-pending-password:setup:${location}`
+        : `restic-pending-password:${profile.id}`;
+    const pendingFile = pendingPasswordFile(settings.getItem(pendingPasswordKey), location);
+    const availablePassword = pendingFile || (switching ? "" : form.passwordFile);
     const repositoryRequest = { repository: profile.repository, readOnly: profile.readOnly ?? false, password: "", passwordFile: profile.passwordFile, noPassword: profile.noPassword ?? false, managedPassword: profile.managedPassword ?? false };
     function connectionCredentials(typed: string) {
         return {
+            repository: location,
+            readOnly: !!form.readOnly,
             password: typed,
             passwordFile: typed ? "" : availablePassword,
             noPassword: !typed && !availablePassword,
-            managedPassword: !typed && (!!pendingFile || (profile.managedPassword ?? false)),
+            managedPassword: !typed && (!!pendingFile || (!switching && !!form.managedPassword)),
         };
     }
     const [selected, setSelected] = useState("");
@@ -349,64 +400,36 @@ function App() {
         return () => { current = false; };
     }, [desktop]);
 
-    const synchronizedProfiles = useRef(new Map<string, string>());
-    const syncTimer = useRef<number | undefined>(undefined);
-    const synchronization = useRef<Promise<void>>(Promise.resolve());
-    const [scheduleSyncErrors, setScheduleSyncErrors] = useState(new Map<string, string>());
-    const scheduleSyncError = scheduleSyncErrors.get(repositoryKey);
-    /** Serialize profile snapshot updates so background backups use the latest saved settings. */
-    function syncProfiles(current: Profile[]) {
-        synchronization.current = synchronization.current.then(async () => {
-            const failures = new Map<string, string>();
-            for (const item of current) {
-                const serialized = JSON.stringify(item);
-                if (synchronizedProfiles.current.get(item.id) === serialized) continue;
-                try {
-                    await schedulerAction("sync", item.id, item);
-                    synchronizedProfiles.current.set(item.id, serialized);
-                } catch (error) {
-                    synchronizedProfiles.current.delete(item.id);
-                    failures.set(JSON.stringify([item.id, item.repository]), String(error));
-                }
-            }
-            setScheduleSyncErrors(failures);
-        });
-        return synchronization.current;
+    function changeForm(changes: Partial<Profile>) {
+        setDraft({ ...form, ...changes });
     }
-    useEffect(() => {
-        if (!desktop) return;
-        syncTimer.current = window.setTimeout(() => void syncProfiles(profiles), 500);
-        return () => window.clearTimeout(syncTimer.current);
-    }, [profiles, desktop]);
-    async function flushScheduleProfiles() {
-        if (desktop) await syncProfiles(profiles);
+    function finishEditing() {
+        setDraft(undefined);
+        setPassword("");
+        setSelectedRepositoryType(undefined);
+        stagedPassword.current = null;
     }
-    async function changeReadOnly(readOnly: boolean) {
-        const next = { ...profile, readOnly };
-        window.clearTimeout(syncTimer.current);
+    function editPassword() {
+        setDraft(profile);
+        setTab("Repository");
+        requestAnimationFrame(() => passwordInput.current?.focus());
+    }
+    // Preserve backup settings changed on other tabs while this form was open.
+    function updatedProfiles(connection: Partial<Profile> = {}) {
+        const changes = { name: form.name, readOnly: form.readOnly, ...connection };
+        return adding ? [...profiles, { ...form, ...changes }]
+            : profiles.map(p => p.id === active ? { ...p, ...changes } : p);
+    }
+    async function saveEdits() {
         setBusy("schedule synchronization");
         try {
-            // Commit the switch only after the headless runner has the new policy.
-            if (desktop) {
-                const pending = synchronization.current.then(() => schedulerAction("sync", profile.id, next));
-                synchronization.current = pending.catch(() => {});
-                await pending;
-                synchronizedProfiles.current.set(profile.id, JSON.stringify(next));
-            }
-            update("readOnly", readOnly);
+            await save(updatedProfiles());
+            finishEditing();
+            setFeedbackTarget(undefined);
             setPreview("");
             setConfirmation("");
-            setScheduleSyncErrors(previous => {
-                const errors = new Map(previous);
-                errors.delete(repositoryKey);
-                return errors;
-            });
-        } catch (error) {
-            synchronizedProfiles.current.delete(profile.id);
-            setScheduleSyncErrors(previous => new Map(previous).set(repositoryKey, String(error)));
-        } finally {
-            setBusy("");
-        }
+        } catch { /* The configuration banner reports save errors. */ }
+        finally { setBusy(""); }
     }
     function addProfile() {
         const next = blank();
@@ -414,9 +437,8 @@ function App() {
         for (let number = 2; profiles.some(item => item.name === next.name); number++) {
             next.name = `New repository ${number}`;
         }
-        save([...profiles, next]);
-        reset();
-        setActive(next.id);
+        setDraft(next);
+        setFeedbackTarget(undefined);
         navigate("Repository", true);
     }
     /** Remove the schedule and stop its service before deleting the local profile. */
@@ -424,21 +446,20 @@ function App() {
         setFeedbackTarget({ tab: "Repository", action: "repository" });
         setBusy("profile removal"); setNotice("");
         try {
-            if (desktop) { await synchronization.current; await schedulerAction("remove", profile.id); }
             const next = profiles.filter(p => p.id !== active);
             const referenced = new Set(next.flatMap(item => [
                 item.passwordFile,
-                pendingPasswordFile(localStorage.getItem(`restic-pending-password:${item.id}`)),
+                pendingPasswordFile(settings.getItem(`restic-pending-password:${item.id}`)),
             ]));
             const paths = [...new Set([
-                profile.passwordFile,
-                pendingPasswordFile(localStorage.getItem(pendingPasswordKey)),
+                profile.managedPassword ? profile.passwordFile : "",
+                pendingPasswordFile(settings.getItem(pendingPasswordKey)),
             ])].filter(path => path && !referenced.has(path));
+            await save(next, profile.id);
             setActive(next[0].id);
-            save(next);
             reset();
             try {
-                localStorage.removeItem(pendingPasswordKey);
+                await settings.removeItem(pendingPasswordKey);
                 if (desktop && paths.length) await invoke("remove_password_files", { paths });
             } catch (error) {
                 throw new Error(`Repository profile removed. ${String(error)}`);
@@ -449,17 +470,21 @@ function App() {
             setNotice(String(error));
         } finally { setBusy(""); }
     }
-    /** Update profile state and persist the supplied profiles in local storage. Storage errors propagate to the caller. */
-    function save(next: Profile[]) { localStorage.setItem("restic-profiles", JSON.stringify(next)); setProfiles(next); }
+    // Structural changes and verified connections become visible only after a durable write.
+    async function save(next: Profile[], removed?: string) {
+        await flushConfiguration();
+        await persistProfiles(next, removed);
+        setProfiles(next);
+    }
     /** Clear the session password, loaded repository data, connection status, retention preview, output, and notice when switching profiles. Activity history remains session-wide. */
-    function reset() { setSnapshotToDelete(null); setPruneConfirmation(""); setHealthRepository(undefined); setFeedbackTarget(undefined); setSelectedRepositoryType(undefined); setPassword(""); setQuery(""); setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); setPreview(""); setConfirmation(""); setOutput(""); setNotice(""); }
+    function reset() { finishEditing(); setSnapshotToDelete(null); setPruneConfirmation(""); setHealthRepository(undefined); setFeedbackTarget(undefined); setQuery(""); setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); setPreview(""); setConfirmation(""); setOutput(""); setNotice(""); }
     async function browseRepository() {
         setListing(true);
         try {
             const folder = await invoke<string | null>("browse_repository");
             if (folder !== null) {
                 setSelectedRepositoryType(undefined);
-                if (folder !== profile.repository) update("repository", folder);
+                updateRepositoryLocation(folder);
             }
         } catch (error) {
             setFeedbackTarget({ tab: "Repository", action: "browse" });
@@ -470,11 +495,15 @@ function App() {
 
     function updateRepositoryLocation(location: string) {
         if (getRepositoryType(location) !== "local") setSelectedRepositoryType(undefined);
-        update("repository", location);
+        setFeedbackTarget(undefined);
+        changeForm({ repository: location });
     }
 
-    /** Persist one field and invalidate loaded data when the location changes. */
-    function update<K extends keyof Profile>(key: K, value: Profile[K]) { save(profiles.map(p => p.id === active ? { ...p, [key]: value } : p)); if (key === "repository" || key === "passwordFile") { setFeedbackTarget(undefined); setConnected(false); setSnapshots([]); setSelected(""); setSnapshotView("history"); setPreview(""); } }
+    function update<K extends keyof Profile>(key: K, value: Profile[K]) {
+        const next = profiles.map(p => p.id === active ? { ...p, [key]: value } : p);
+        setProfiles(next);
+        if (configured) autosave(next);
+    }
     function invokeRestic(operation: string, extra: Record<string, unknown> = {}, onMatches?: Channel<Entry[]>, onStep?: Channel<BackupStep>) {
         return invoke<Result>(onMatches ? "search_restic" : onStep ? "run_backup" : "run_restic", { onMatches, onStep, profileId: profile.id, request: { ...repositoryRequest, operation, maintenance: profile.maintenance, paths: lines(profile.sources), excludes: lines(profile.excludes), tags: lines(profile.tags), snapshot: selected, ...policy, confirmation, ...extra } });
     }
@@ -484,6 +513,10 @@ function App() {
         const dryRun = extra.dryRun === true;
         const backupPreview = operation === "backup" && dryRun;
         const retentionPreview = operation === "forget" && dryRun;
+        const repairPreview = operation === "repair_snapshots" && dryRun;
+        // A new operation replaces the output that the user needs to review.
+        setPreview("");
+        setConfirmation("");
         const snapshotCheck = operation === "check_snapshot";
         const integrityCheck = operation === "check" || snapshotCheck;
         const preserveConnectionOnCancel = dryRun || integrityCheck || operation === "unlock" || operation === "stats";
@@ -509,7 +542,7 @@ function App() {
             setOutput([result.stdout, result.stderr].filter(Boolean).join("\n"));
             const incomplete = operation === "backup" && result.code === 3 && !result.interruptedMaintenance;
             reloadSnapshots = (operation === "backup" && !dryRun && (result.code === 0 || incomplete || !!result.interruptedMaintenance))
-                || (["prune", "repair_index", "repair_index_all", "repair_packs", "repair_snapshots", "recover"].includes(operation) && result.code === 0);
+                || (!dryRun && ["prune", "repair_index", "repair_index_all", "repair_packs", "repair_snapshots", "recover"].includes(operation) && result.code === 0);
             const tone: typeof noticeTone = result.code === 0 ? "success" : incomplete || result.code === 130 || (operation === "snapshots" && result.code === 10) ? "warning" : "error";
             const outcome = result.interruptedMaintenance
                 ? `Backup completed; maintenance ${result.code === 130 ? "cancelled" : `failed (exit ${result.code})`}`
@@ -542,9 +575,11 @@ function App() {
                 setNoticeTone(tone);
                 throw new Error(`restic ${label} exited with code ${result.code}. Open Logs for details.`);
             }
+            if (repairPreview) setPreview("repair");
             setNoticeTone("success");
             if (operation !== "snapshots") setNotice(backupPreview ? "Backup preview completed. No snapshot was created."
-                : retentionPreview ? "Retention preview ready. Open Logs to review it."
+                : retentionPreview ? retentionSummary(result.stdout)
+                    : repairPreview ? "Snapshot repair preview ready. Review it in Logs."
                     : operation === "unlock" ? "Stale lock cleanup completed."
                     : snapshotCheck ? "Snapshot verification completed."
                     : operation === "backup" ? (profile.maintenance ? "Backup and automatic maintenance completed." : "Backup completed.")
@@ -673,8 +708,10 @@ function App() {
         setPreview("");
     }
     async function refresh(action: "test" | "reconnect" | "create" = "test", keepMountedBrowser = false) {
-        if (busy || searching || connectionPending.current || !profile.repository.trim() || !locationMatchesType) return;
+        if (busy || searching || connectionPending.current || !location.trim() || !locationMatchesType) return;
         connectionPending.current = true;
+        setPreview("");
+        setConfirmation("");
         setFeedbackTarget({ tab: "Repository", action: "repository" });
         setBusy("repository connection"); setCancelling(false); setCancelError(""); setNotice(""); setNoticeTone("error");
         const typed = action === "reconnect" ? "" : password;
@@ -682,20 +719,21 @@ function App() {
         let auth = connectionCredentials(typed);
         let initialized = false;
         try {
+            await flushConfiguration();
             if (!desktop) throw new Error("Open the desktop app to test the repository connection.");
             async function savePassword() {
                 const staged = stagedPassword.current;
-                if (staged && staged.profileId === profile.id && staged.repository === profile.repository && staged.password === typed) {
+                if (staged && staged.profileId === form.id && staged.repository === location && staged.password === typed) {
                     return staged.path;
                 }
                 const path = await invoke<string>("create_password_file", { profileId: crypto.randomUUID(), password: typed });
-                stagedPassword.current = { profileId: profile.id, repository: profile.repository, password: typed, path };
+                stagedPassword.current = { profileId: form.id, repository: location, password: typed, path };
                 return path;
             }
             if (action === "create") {
                 if (typed) {
                     const passwordFile = await savePassword();
-                    localStorage.setItem(pendingPasswordKey, JSON.stringify({ repository: profile.repository, passwordFile }));
+                    await settings.setItem(pendingPasswordKey, JSON.stringify({ repository: location, passwordFile }));
                     auth = { ...auth, password: "", passwordFile, managedPassword: true };
                 }
                 const result = await invokeRestic("init", auth);
@@ -709,19 +747,26 @@ function App() {
             const probe = await invokeRestic("probe", auth);
             setOutput([probe.stdout, probe.stderr].filter(Boolean).join("\n"));
             if (isMissingRepository(probe.code, `${probe.stdout}\n${probe.stderr}`) && action !== "create") {
-                rememberRepositoryId();
-                setConnected(false); setSnapshots([]); setPreview("");
-                if (!keepMountedBrowser) { setSelected(""); setSnapshotView("history"); setTab("Repository"); }
+                if (!editing) {
+                    rememberRepositoryId();
+                    setConnected(false); setSnapshots([]); setPreview("");
+                    if (!keepMountedBrowser) { setSelected(""); setSnapshotView("history"); }
+                }
+                if (!keepMountedBrowser) setTab("Repository");
                 setNoticeTone("warning");
-                setNotice(`No repository found at ${profile.repository}.`);
-                if (action === "test" && !profile.readOnly) createDialog.current?.showModal();
+                setNotice(`No repository found at ${location}.`);
+                if (action === "test" && !form.readOnly) createDialog.current?.showModal();
                 return;
             }
             if (probe.code !== 0) {
-                if (probe.code === 12) throw new Error("The repository could not be opened with this password. Check the repository password and try again.");
+                if (probe.code === 12) {
+                    if (!keepMountedBrowser && !editing) editPassword();
+                    throw new Error("The repository could not be opened with this password. Check the repository password and try again.");
+                }
                 if (probe.code === 130) {
                     setNoticeTone("warning");
-                    throw new Error("Repository connection cancelled.");
+                    setNotice("Repository connection cancelled.");
+                    return;
                 }
                 throw new Error(probe.stderr || probe.stdout || `Connection test exited with code ${probe.code}.`);
             }
@@ -729,20 +774,23 @@ function App() {
             if (data !== null && !Array.isArray(data)) throw new Error("Could not read the repository’s snapshot list.");
             if (typed && action !== "create") auth = { ...auth, password: "", passwordFile: await savePassword(), managedPassword: true };
             const { passwordFile, managedPassword } = auth;
-            if (passwordFile !== profile.passwordFile || noPassword !== (profile.noPassword ?? false)) {
-                save(profiles.map(item => item.id === profile.id ? { ...item, passwordFile, noPassword, managedPassword } : item));
+            if (editing || passwordFile !== profile.passwordFile || noPassword !== (profile.noPassword ?? false)) {
+                await save(updatedProfiles({ repository: location, passwordFile, noPassword, managedPassword }));
             }
-            if (pendingPasswordFile(localStorage.getItem(pendingPasswordKey), profile.repository)) {
-                localStorage.removeItem(pendingPasswordKey);
-            }
-            if (probe.repositoryId || action === "create") rememberRepositoryId(probe.repositoryId);
+            if (adding) {
+                reset();
+                setActive(form.id);
+            } else finishEditing();
+            if (switching || probe.repositoryId || action === "create") rememberRepositoryId(probe.repositoryId, location, form.id);
             setSnapshotList(data, keepMountedBrowser);
-            stagedPassword.current = null;
-            setPassword("");
+            if (pendingPasswordFile(settings.getItem(pendingPasswordKey), location)) {
+                void settings.removeItem(pendingPasswordKey);
+            }
+            setFeedbackTarget({ tab: "Repository", action: "repository" });
             setNoticeTone("success");
             setNotice(action === "create" ? "Repository created and connected." : typed && availablePassword ? "Repository connected. Saved password updated." : "Repository connected.");
         } catch (error) {
-            if (action !== "test" || !typed) setConnected(false);
+            if (!editing) setConnected(false);
             if (action === "reconnect" && !keepMountedBrowser) setTab("Repository");
             const reason = error instanceof Error ? error.message : String(error);
             setNotice(initialized ? `Repository was created, but verification did not finish. Connect again. ${reason}` : reason);
@@ -767,12 +815,12 @@ function App() {
     }
     // Reconnect after the selected profile and its session credentials have been reset.
     useEffect(() => {
-        if (!desktop || !profile.repository.trim()) return;
+        if (!desktop || !configured || connected) return;
         const timer = window.setTimeout(() => {
             if (availablePassword || profile.noPassword) void refresh("reconnect", !!(snapshotView === "browser" && chosenMountPath));
             else if (!(snapshotView === "browser" && chosenMountPath)) {
                 setFeedbackTarget({ tab: "Repository", action: "repository" });
-                setTab("Repository");
+                editPassword();
                 setNoticeTone("warning");
                 setNotice("Enter the repository password if it has one, then connect.");
             }
@@ -865,6 +913,14 @@ function App() {
     const pageCount = Math.ceil(filtered.length / snapshotPageSize);
     const visibleSnapshots = filtered.slice(snapshotPage * snapshotPageSize, (snapshotPage + 1) * snapshotPageSize);
     const policyKey = JSON.stringify([active, profile.repository, policy]);
+    function retentionInputs(values: typeof policy, onChange: (next: typeof policy) => void) {
+        return <div className="retention-grid">{retentionFields.map(([key, label]) =>
+            <label key={key}>{label}<input disabled={profile.readOnly} type="number" min="0" max="10000"
+                value={values[key]} onChange={e => onChange({ ...values,
+                    [key]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))),
+                })} /></label>
+        )}</div>;
+    }
     const progressText = busy === "repository connection"
         ? cancelling ? (connected ? "Cancelling repository refresh…" : "Cancelling repository connection…")
             : connected ? "Refreshing repository…" : "Connecting to repository…"
@@ -899,15 +955,18 @@ function App() {
     const toggleLabel = compactSidebar ? "Expand sidebar" : "Collapse sidebar";
     const repositoryControls = <div className="header-controls">
         <div className="header-repository">
-            <ThemedSelect className="repository-select" ariaLabel="Active repository" disabled={!!busy || listing || searching || mountBusy} value={active}
+            <ThemedSelect className="repository-select" ariaLabel="Active repository" disabled={!!draft || !!busy || listing || searching || mountBusy} value={active}
                 options={profiles.map(item => ({ value: item.id, label: item.name }))}
-                onChange={id => { reset(); setActive(id); }} />
-            <button className="primary" type="button" disabled={!!busy || listing || searching || mountBusy} aria-label="New repository" onClick={addProfile}>+ New<span className="repository-word"> repository</span></button>
+                onChange={id => { void flushConfiguration().then(() => { reset(); setActive(id); }).catch(() => {}); }} />
+            <button className="primary" type="button" disabled={editing || !!busy || listing || searching || mountBusy} aria-label="New repository" onClick={addProfile}>+ New<span className="repository-word"> repository</span></button>
         </div>
         {desktop && <div className="titlebar-inline-drag" data-tauri-drag-region />}
         <span role="status" className={`profile-connection status-indicator result-${busy === "repository connection" ? "progress" : connected ? "success" : "warning"}`}>
             {busy === "repository connection" ? "Connecting…" : connected ? <><span className="repository-word">Repository </span>Connected</> : "Not connected"}
         </span>
+        {!editing && !connected && busy !== "repository connection" && <button type="button" className="titlebar-connect"
+            disabled={!!busy || listing || searching || mountBusy}
+            onClick={() => void refresh("reconnect", !!(snapshotView === "browser" && chosenMountPath))}>Connect</button>}
         <ThemePicker theme={theme} onChange={setTheme} />
     </div>;
     const sidebarContents = (mobile = false) => {
@@ -989,11 +1048,15 @@ function App() {
             <div className="profile-bar" hidden>
                 <div className="repository-path"><span>Repository path</span><code>{profile.repository || "No location configured"}</code></div>
             </div>
-            {scheduleSyncError && <p role="alert" className="result-error">Schedule synchronization: {scheduleSyncError}</p>}
+            {storageError && <div role="alert" className="result-error">Could not save configuration. {storageError}
+                <button onClick={() => void retryConfiguration(profiles).catch(() => {})}>Retry</button>
+                <button onClick={() => window.location.reload()}>Discard edits and reload</button>
+            </div>}
+            {scheduleWarning && <p role="alert" className="result-error">{scheduleWarning}</p>}
             <RepositoryDialog dialogRef={createDialog} title="Create repository?"
                 confirmLabel={password || availablePassword ? "Create repository" : "Create without a password"}
                 onConfirm={() => void refresh("create")}>
-                <p>No repository exists at <code>{profile.repository}</code>.</p>
+                <p>No repository exists at <code>{location}</code>.</p>
                 {!password && !availablePassword && <p>Anyone with access to the repository storage can read its contents if it has no password.</p>}
             </RepositoryDialog>
             <RepositoryDialog dialogRef={removeDialog} title="Remove repository?"
@@ -1010,21 +1073,10 @@ function App() {
                 <p>Pruning permanently removes unused data from the repository.</p>
                 <label>Type PRUNE to confirm<input value={pruneConfirmation} onChange={event => setPruneConfirmation(event.target.value)} autoComplete="off" /></label>
             </RepositoryDialog>
-            {tab === "Backup" && <div className="workspace-tabs backup-tabs" role="tablist" aria-label="Backup views">
-                {backupViews.map(([view, label], index) => <button key={view} type="button" role="tab"
-                    id={`backup-tab-${view}`} aria-controls={`backup-panel-${view}`} aria-selected={backupView === view}
-                    tabIndex={backupView === view ? 0 : -1} aria-disabled={!!busy && backupView !== view || undefined}
-                    onClick={() => { if (!busy) setBackupView(view); }}
-                    onKeyDown={event => {
-                        const next = ({ ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1 } as Record<string, number>)[event.key];
-                        if (next === undefined) return;
-                        event.preventDefault();
-                        if (busy) return;
-                        const [nextView] = backupViews[next];
-                        setBackupView(nextView);
-                        document.getElementById(`backup-tab-${nextView}`)?.focus();
-                    }}>{label}</button>)}
-            </div>}
+            {tab === "Backup" && <WorkspaceTabs name="Backup" views={backupViews}
+                selected={backupView} onSelect={setBackupView} busy={!!busy} />}
+            {tab === "Maintenance" && <WorkspaceTabs name="Maintenance" views={maintenanceViews}
+                selected={maintenanceView} onSelect={setMaintenanceView} busy={!!busy} />}
             <fieldset hidden={tab === "Snapshots"} disabled={!!busy || listing || mountBusy || (searching && tab === "Repository")} className="workspace">
                 {tab === "Overview" && <>
                     <div className="metrics">
@@ -1101,49 +1153,131 @@ function App() {
                         </section>
                     </div>
                 </>}
-                {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2><p>Repository settings save automatically on this device.</p>{repositoryType === "sftp" && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} value={profile.name} onChange={e => update("name", e.target.value)} /></label>
+                {tab === "Repository" && <section ref={repositorySettings} className="card form-card"><h2>Repository settings</h2>{repositoryType === "sftp" && <p className="banner">SFTP uses SSH authentication separately from the repository encryption password. Configure an SSH key or agent and verify the server’s host key outside the app. Connections run without password or host-trust prompts.</p>}<label>Repository name<input ref={repositoryName} disabled={!editing} value={form.name} onChange={e => changeForm({ name: e.target.value })} /></label>
                 <label className="repository-type">Repository type
-                    <ThemedSelect ariaLabel="Repository type" value={repositoryType}
+                    <ThemedSelect disabled={!editing} ariaLabel="Repository type" value={repositoryType}
                         options={Object.entries(repositoryTypes).map(([value, label]) => ({ value, label }))}
                         onChange={value => setSelectedRepositoryType(value as RepositoryType)} />
                 </label>
-                {repositoryType === "sftp" && <SftpSetup key={profile.id} useLocation={updateRepositoryLocation} />}
-                {repositoryType === "rclone" && <RcloneSetup key={profile.id} useLocation={updateRepositoryLocation} />}
-                {repositoryType === "s3" && <S3Setup key={profile.id} useLocation={updateRepositoryLocation} />}
+                {editing && repositoryType === "sftp" && <SftpSetup key={form.id} useLocation={updateRepositoryLocation} />}
+                {editing && repositoryType === "rclone" && <RcloneSetup key={form.id} useLocation={updateRepositoryLocation} />}
+                {editing && repositoryType === "s3" && <S3Setup key={form.id} useLocation={updateRepositoryLocation} />}
                 <div className="repository-location">
-                    <label>Repository location<input placeholder={repositoryType === "local" ? "/mnt/backups/restic" : "Enter a restic backend URL"} value={profile.repository} onChange={e => updateRepositoryLocation(e.target.value)} spellCheck={false} /></label>
-                    {desktop && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && <button type="button" aria-label="Browse for a repository folder" onClick={() => void browseRepository()}>Browse</button>}
+                    <label>Repository location<input disabled={!editing} placeholder={repositoryType === "local" ? "/mnt/backups/restic" : "Enter a restic backend URL"} value={location} onChange={e => updateRepositoryLocation(e.target.value)} spellCheck={false} /></label>
+                    {desktop && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && <button type="button" disabled={!editing} aria-label="Browse for a repository folder" onClick={() => void browseRepository()}>Browse</button>}
                 </div>
                 {actionFeedback("browse")}
-                {!!profile.repository.trim() && !locationMatchesType && <p>Enter a repository location that matches the selected type.</p>}
-                <label>Repository password<input className="repository-password" type="password" autoComplete="off" placeholder={availablePassword ? "••••••••" : undefined} value={password} onChange={e => { setPassword(e.target.value); setFeedbackTarget(undefined); setPreview(""); }} /></label>
-                <label className="checkbox"><input type="checkbox" role="switch" checked={profile.readOnly ?? false} onChange={e => void changeReadOnly(e.target.checked)} /> Open repository in read-only mode</label>
+                {connected && !adding && switching && <p>Click <strong>Connect repository</strong> to verify the new path. You’ll stay connected to <code>{profile.repository}</code> until the connection succeeds.</p>}
+                {!!location.trim() && !locationMatchesType && <p>Enter a repository location that matches the selected type.</p>}
+                <label>Repository password<input ref={passwordInput} disabled={!editing} className="repository-password" type="password" autoComplete="off" placeholder={availablePassword ? "••••••••" : undefined} value={password} onChange={e => { setPassword(e.target.value); setFeedbackTarget(undefined); }} /></label>
+                <label className="checkbox"><input type="checkbox" role="switch" disabled={!editing} checked={form.readOnly ?? false} onChange={e => changeForm({ readOnly: e.target.checked })} /> Open repository in read-only mode</label>
                 <p>{availablePassword ? "Your saved password is used when this field is blank." : "Leave blank for a repository without a password."}</p>
                 <p>Use an absolute local path or a Restic backend URL. Remote storage credentials are inherited from the app’s environment.</p>
-                <div className="actions"><button className="primary" disabled={!locationMatchesType || !profile.repository.trim()} onClick={() => void refresh()}>Connect repository</button>
-                    {desktop && <button type="button" disabled={profile.readOnly || !locationMatchesType || !profile.repository.trim()}
+                <div className="actions">
+                    {editing ? <>
+                        {needsProbe
+                            ? <button className="primary" disabled={!locationMatchesType || !location.trim()} onClick={() => void refresh()}>Connect repository</button>
+                            : <button className="primary" disabled={!locationMatchesType} onClick={() => void saveEdits()}>Save</button>}
+                        {(configured || (profiles.length > 1 && draft)) && <button onClick={() => {
+                            finishEditing();
+                            setFeedbackTarget(undefined);
+                            requestAnimationFrame(() => editButton.current?.focus());
+                        }}>Cancel</button>}
+                    </> : <>
+                        {!connected && <button className="primary" onClick={() => void refresh("reconnect")}>Connect repository</button>}
+                        <button ref={editButton} onClick={() => { setDraft(profile); focusPage(true); }}>Edit</button>
+                    </>}
+                    {desktop && <button type="button" disabled={editing || profile.readOnly || !locationMatchesType || !location.trim()}
                         title="Remove locks left by interrupted restic processes" onClick={() => void run("unlock", connectionCredentials(password))}>Remove stale locks</button>}
-                    {profiles.length > 1 && <button className="danger" onClick={() => removeDialog.current?.showModal()}>Remove repository</button>}</div>{actionFeedback("repository", "unlock")}</section>}
+                    {profiles.length > 1 && <button disabled={editing} className="danger" onClick={() => removeDialog.current?.showModal()}>Remove repository</button>}</div>{actionFeedback("repository", "unlock")}</section>}
                 {tab === "Backup" && <div id="backup-panel-backup" role="tabpanel" aria-labelledby="backup-tab-backup" hidden={backupView !== "backup"}>
                     <section className="card form-card"><h2>Create a backup</h2><label>Source paths · one absolute path per line<textarea disabled={profile.readOnly} rows={5} placeholder={"/home/you/Documents\n/home/you/Pictures"} value={profile.sources} onChange={e => update("sources", e.target.value)} /></label><div className="form-grid"><label>Exclude patterns · one per line<textarea disabled={profile.readOnly} rows={4} placeholder={"*.tmp\n**/node_modules"} value={profile.excludes} onChange={e => update("excludes", e.target.value)} /></label><label>Tags · one per line<textarea disabled={profile.readOnly} rows={4} placeholder={"documents\nmanual"} value={profile.tags} onChange={e => update("tags", e.target.value)} /></label></div><label className="checkbox"><input disabled={profile.readOnly} type="checkbox" role="switch" checked={dryRun} onChange={e => setDryRun(e.target.checked)} /> Dry run · preview without creating a snapshot</label><div className="actions"><button className="primary" disabled={searching || profile.readOnly} onClick={() => void run("backup", { dryRun })}>{dryRun ? "Preview backup" : "Back up now"} ↑</button></div>{actionFeedback("backup")}<p>{profile.readOnly ? "Read-only mode is enabled. Backup settings are preserved and locked." : "Sources must exist on this computer. Snapshots reload automatically after a backup."}</p></section>
                 </div>}
-                {tab === "Maintenance" && <><section className="card form-card"><h2>Automatic maintenance</h2>
-                    <label className="checkbox"><input disabled={profile.readOnly} type="checkbox" role="switch" checked={!!profile.maintenance} onChange={e => update("maintenance", e.target.checked ? { ...policy, readData: false } : undefined)} />After each successful backup: check integrity, apply retention, then prune</label>
-                    <p>Applies to manual and scheduled backups. Dry runs and unsuccessful backups skip maintenance. A failed step stops the remaining steps. Settings save automatically for this repository.</p>
-                    {profile.maintenance && <>
-                        <label className="checkbox"><input disabled={profile.readOnly} type="checkbox" role="switch" checked={profile.maintenance.readData} onChange={e => update("maintenance", { ...profile.maintenance!, readData: e.target.checked })} />Read all backup data during the integrity check</label>
-                        <p>Manual backups verify the new snapshot. Scheduled backups verify the full repository.</p>
-                        <div className="retention-grid">{(["keepLast", "keepDaily", "keepWeekly", "keepMonthly"] as const).map((key, i) => <label key={key}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input disabled={profile.readOnly} type="number" min="0" max="10000" value={profile.maintenance![key]} onChange={e => update("maintenance", { ...profile.maintenance!, [key]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) })} /></label>)}</div>
-                        <p className="result-warning">Automatic retention deletes snapshots outside this policy; pruning reclaims their unused storage. Keep at least one retention count above zero.</p>
-                    </>}
-                </section><section className="card form-card"><h2>Verify repository</h2><p>Structural checks validate repository metadata. Reading all data also validates stored pack contents and can take much longer.</p><CheckMenu {...repositoryChecks} />{actionFeedback("check")}</section><RepairPanel key={repositoryKey} run={run} disabled={searching || !!profile.readOnly} /><section className="card form-card"><h2>Snapshot retention</h2><p>Keep recovery points per host and source-path group. Preview the policy before removing any snapshots.</p><div className="retention-grid">{(Object.keys(policy) as (keyof typeof policy)[]).map((k, i) => <label key={k}>{["Keep last", "Daily", "Weekly", "Monthly"][i]}<input disabled={profile.readOnly} type="number" min="0" max="10000" value={policy[k]} onChange={e => { setPolicy({ ...policy, [k]: Math.max(0, Math.min(10000, Math.trunc(Number(e.target.value)))) }); setPreview(""); }} /></label>)}</div><div className="actions"><button disabled={searching || profile.readOnly} onClick={async () => { const r = await run("forget", { dryRun: true }); setPreview(r ? policyKey : ""); setConfirmation(""); }}>Preview retention</button><label>Type FORGET to confirm<input disabled={profile.readOnly} value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label><button className="danger" disabled={searching || profile.readOnly || preview !== policyKey || confirmation !== "FORGET"} onClick={async () => { const r = await run("forget"); setPreview(""); setConfirmation(""); if (r) { setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false); } }}>Apply retention</button></div>{actionFeedback("forget")}</section><section className="card form-card"><h2>Reclaim unused storage</h2><p>Prune permanently removes data no longer referenced by snapshots. Run after reviewing and applying retention.</p><button className="danger" disabled={searching || profile.readOnly} onClick={() => { setPruneConfirmation(""); pruneDialog.current?.showModal(); }}>Prune repository</button>{actionFeedback("prune")}</section></>}
+                {tab === "Maintenance" && <>
+                    <div id="maintenance-panel-manual" role="tabpanel" aria-labelledby="maintenance-tab-manual" hidden={maintenanceView !== "manual"}>
+                        <section className="card form-card maintenance-row">
+                            <div><h2>Verify repository</h2>
+                                <p>Check metadata or read all backup data for a slower, more thorough check.</p>
+                            </div>
+                            <CheckMenu {...repositoryChecks} />
+                            {actionFeedback("check")}
+                        </section>
+                        <section className="card form-card">
+                            <h2>Snapshot retention</h2>
+                            <p>Choose how many snapshots to keep for each host and source path group.</p>
+                            {retentionInputs(policy, next => {
+                                setPolicy(next);
+                                setPreview("");
+                                setConfirmation("");
+                                if (feedbackTarget?.action === "forget") setFeedbackTarget(undefined);
+                            })}
+                            <div className="actions">
+                                <button disabled={searching || profile.readOnly} onClick={async () => {
+                                    if (await run("forget", { dryRun: true })) setPreview(policyKey);
+                                }}>Preview retention</button>
+                                {preview === policyKey && <button onClick={() => {
+                                    navigate("Logs");
+                                    requestAnimationFrame(() => mainContent.current?.querySelector<HTMLElement>(".output-card pre")?.focus());
+                                }}>Review in Logs</button>}
+                            </div>
+                            {actionFeedback("forget")}
+                            {preview === policyKey && <>
+                                <p className="result-warning">Applying retention removes snapshots outside this policy.</p>
+                                <div className="actions">
+                                    <label>Type FORGET to confirm<input disabled={profile.readOnly} value={confirmation}
+                                        onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label>
+                                    <button className="danger" disabled={searching || profile.readOnly || confirmation !== "FORGET"}
+                                        onClick={async () => {
+                                            if (await run("forget")) {
+                                                setSnapshots([]); setSelected(""); setSnapshotView("history"); setConnected(false);
+                                            }
+                                        }}>Apply retention</button>
+                                </div>
+                            </>}
+                        </section>
+                        <section className="card form-card maintenance-row">
+                            <div><h2>Reclaim unused storage</h2>
+                                <p>Pruning permanently removes data that snapshots no longer reference.</p>
+                            </div>
+                            <button className="danger" disabled={searching || profile.readOnly} onClick={() => {
+                                setPruneConfirmation(""); pruneDialog.current?.showModal();
+                            }}>Prune repository</button>
+                            {actionFeedback("prune")}
+                        </section>
+                    </div>
+                    <div id="maintenance-panel-automatic" role="tabpanel" aria-labelledby="maintenance-tab-automatic" hidden={maintenanceView !== "automatic"}>
+                        <section className="card form-card">
+                            <h2>Automatic maintenance</h2>
+                            <label className="checkbox"><input disabled={profile.readOnly} type="checkbox" role="switch"
+                                checked={!!profile.maintenance} onChange={e => update("maintenance", e.target.checked ? { ...policy, readData: false } : undefined)} />
+                                After each successful backup, check integrity, apply retention, then prune
+                            </label>
+                            <p>Applies to manual and scheduled backups. A failed step stops maintenance. Settings save automatically.</p>
+                            {profile.maintenance && <>
+                                <label className="checkbox"><input disabled={profile.readOnly} type="checkbox" role="switch"
+                                    checked={profile.maintenance.readData} onChange={e => update("maintenance", { ...profile.maintenance!, readData: e.target.checked })} />
+                                    Read all backup data during the integrity check
+                                </label>
+                                <p>Manual backups verify the new snapshot. Scheduled backups verify the full repository.</p>
+                                {retentionInputs(profile.maintenance, next => update("maintenance", { ...profile.maintenance!, ...next }))}
+                                <p className="result-warning">Automatic retention deletes snapshots outside this policy. Keep at least one count above zero.</p>
+                            </>}
+                        </section>
+                    </div>
+                    <div id="maintenance-panel-repair" role="tabpanel" aria-labelledby="maintenance-tab-repair" hidden={maintenanceView !== "repair"}>
+                        {busy && actionFeedback("repair_index", "repair_index_all", "repair_packs", "repair_snapshots", "recover")}
+                        <RepairPanel key={repositoryKey} disabled={searching || !!profile.readOnly}
+                            feedback={(...actions) => busy ? null : actionFeedback(...actions)}
+                            previewReady={preview === "repair"} run={run} />
+                    </div>
+                </>}
             </fieldset>
             {(tab === "Backup" || tab === "Logs") && <div
                 id={tab === "Backup" ? "backup-panel-schedule" : undefined}
                 role={tab === "Backup" ? "tabpanel" : undefined}
                 aria-labelledby={tab === "Backup" ? "backup-tab-schedule" : undefined}
                 hidden={tab === "Backup" && backupView !== "schedule"}>
-                <SchedulePanel key={profile.id} profile={profile} busy={!!busy} beforeSave={flushScheduleProfiles} showLogs={tab === "Logs"} openLogs={() => navigate("Logs")} />
+                <SchedulePanel key={profile.id} profile={profile} busy={!!busy} beforeSave={flushConfiguration} showLogs={tab === "Logs"} openLogs={() => navigate("Logs")} />
             </div>}
             {tab === "Logs" && <>
                 <section className="card" aria-labelledby="backup-history">

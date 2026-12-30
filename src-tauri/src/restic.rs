@@ -25,7 +25,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Maintenance {
     pub keep_last: u32,

@@ -19,7 +19,7 @@ type Storage = Pick<globalThis.Storage, "getItem">;
 
 /** Read saved profiles without importing defaults or changing user settings. Empty storage returns no profiles. */
 export function loadProfiles(storage: Storage): Profile[] {
-  const saved: unknown = JSON.parse(storage.getItem("restic-profiles") || "[]");
+  const saved: unknown = JSON.parse(storage.getItem("restic-profiles") ?? "[]");
   if (!Array.isArray(saved) || !saved.every(p => p && ["id", "name", "repository", "passwordFile", "sources", "excludes", "tags"].every(k => typeof p[k] === "string"))) {
     throw new Error("Saved repository profiles are invalid.");
   }

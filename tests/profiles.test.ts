@@ -34,3 +34,7 @@ assert.equal(sftpRepository("[::1]", "user@domain", "2222", "/Backup #1"), "sftp
 assert.equal(sftpRepository("host", "user", "65536", "/backup"), "");
 assert.equal(sftpRepository("user@host", "", "", "/backup"), "");
 console.log("Clean-start, saved-profile, and repository location checks passed.");
+
+// A present but damaged value must never trigger a fresh-install migration.
+data.set("restic-profiles", "");
+assert.throws(() => loadProfiles(storage));

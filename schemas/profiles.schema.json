@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "repositoryIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "minItems": 1,
+            "maxItems": 1
+          },
+          "sourceFiles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[^\\r\\n]*$"
+            },
+            "not": {
+              "const": [
+                ""
+              ]
+            }
+          },
+          "excludeFiles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[^\\r\\n]*$"
+            },
+            "not": {
+              "const": [
+                ""
+              ]
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[^\\r\\n]*$"
+            },
+            "not": {
+              "const": [
+                ""
+              ]
+            }
+          },
+          "schedule": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "frequency": {
+                "enum": [
+                  "daily",
+                  "weekly"
+                ]
+              },
+              "time": {
+                "type": "string",
+                "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+              },
+              "weekdays": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 6
+                }
+              }
+            },
+            "required": [
+              "enabled",
+              "frequency",
+              "time",
+              "weekdays"
+            ],
+            "if": {
+              "properties": {
+                "frequency": {
+                  "const": "weekly"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "weekdays": {
+                  "minItems": 1
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "repositoryIds",
+          "sourceFiles",
+          "excludeFiles",
+          "tags",
+          "schedule"
+        ]
+      }
+    }
+  },
+  "required": [
+    "version",
+    "profiles"
+  ]
+}

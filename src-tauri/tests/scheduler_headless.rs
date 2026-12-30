@@ -31,13 +31,53 @@ impl Fixture {
     fn root(&self) -> PathBuf {
         self.home.join(".local/share/tauri-backup-manager")
     }
+    fn config(&self) -> PathBuf {
+        #[cfg(target_os = "macos")]
+        let root = self.home.join("Library/Application Support");
+        #[cfg(target_os = "linux")]
+        let root = self.home.join(".config");
+        root.join(if tauri::is_dev() {
+            "rbackup-dev"
+        } else {
+            "rbackup"
+        })
+    }
+    fn append(&self, key: &str, row: Value) {
+        let path = self.config().join(format!("{key}.json"));
+        let mut document: Value = fs::read(&path)
+            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+            .unwrap_or_else(|_| json!({"version": 1, (key): []}));
+        document[key].as_array_mut().unwrap().push(row);
+        fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
+    }
     fn configure(&self, id: &str, restic: &Path, enabled: bool) {
         let repository = self.home.join("repository");
         fs::create_dir_all(&repository).unwrap();
         if !repository.join("config").exists() {
             fs::write(repository.join("config"), "fake config").unwrap();
         }
-        let job = json!({"profile":{"id":id,"name":"Disposable backup", "repository":repository,"passwordFile":self.home.join("password"),"sources":self.home.join("source").to_str().unwrap(),"excludes":"*.tmp","tags":"scheduled\ntest"},"schedule":{"enabled":enabled,"frequency":"daily","time":"03:00","weekdays":[0]},"resticPath":restic});
+        let schedule = json!({"enabled":enabled,"frequency":"daily","time":"03:00","weekdays":[0]});
+        fs::create_dir_all(self.config()).unwrap();
+        self.append(
+            "profiles",
+            json!({
+                "id":id, "name":"Disposable backup", "repositoryIds":[id],
+                "sourceFiles":[self.home.join("source")], "excludeFiles":["*.tmp"],
+                "tags":["scheduled","test"], "schedule":schedule
+            }),
+        );
+        self.append(
+            "repositories",
+            json!({
+                "id":id, "name":"Disposable repository", "location":repository,
+                "passwordFile":self.home.join("password"),"managedPassword":false,
+                "noPassword":false,"readOnly":false
+            }),
+        );
+        // A legacy job with obsolete settings must never override the catalog.
+        let job = json!({"profile":{"id":id,"name":"Stale","repository":"/missing",
+            "passwordFile":"/missing","sources":"/missing","excludes":"","tags":"old"},
+            "schedule":schedule,"resticPath":restic});
         fs::write(
             self.root().join(format!("schedules/{id}.json")),
             serde_json::to_vec(&job).unwrap(),
@@ -49,6 +89,8 @@ impl Fixture {
         command
             .args(["--scheduled-backup", id])
             .env("HOME", &self.home)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("RESTIC_PASSWORD_COMMAND")
@@ -128,9 +170,9 @@ exit 2
     .unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
     fixture.configure("maintenance", &fake, true);
-    let path = fixture.root().join("schedules/maintenance.json");
+    let path = fixture.config().join("repositories.json");
     let mut job: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    job["profile"]["maintenance"] =
+    job["repositories"][0]["maintenance"] =
         json!({"keepLast":3,"keepDaily":7,"keepWeekly":4,"keepMonthly":6,"readData":false});
     fs::write(&path, serde_json::to_vec(&job).unwrap()).unwrap();
     assert_eq!(
@@ -222,6 +264,32 @@ fn cancels_queued_work_without_starting_restic_and_releases_lock() {
     drop(lock);
     fixture.configure("next", Path::new("/usr/bin/true"), true);
     assert_eq!(wait(&mut fixture.command("next").spawn().unwrap()), 0);
+}
+
+#[test]
+fn queued_job_observes_external_disable_and_rejects_broken_assignment() {
+    let fixture = Fixture::new();
+    fixture.configure("queued", Path::new("/usr/bin/true"), true);
+    let lock = fs::File::create(fixture.root().join("operation.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut child = fixture.command("queued").spawn().unwrap();
+    fixture.wait_state("queued", "waiting");
+    let path = fixture.config().join("profiles.json");
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    catalog["profiles"][0]["schedule"]["enabled"] = json!(false);
+    fs::write(&path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    drop(lock);
+    assert_eq!(wait(&mut child), 130);
+    catalog["profiles"][0]["schedule"]["enabled"] = json!(true);
+    catalog["profiles"][0]["repositoryIds"] = json!(["missing"]);
+    fs::write(&path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    assert_eq!(wait(&mut fixture.command("queued").spawn().unwrap()), 1);
+    assert!(
+        fixture.state("queued").unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .contains("assignment")
+    );
 }
 
 #[test]
@@ -457,7 +525,7 @@ fn systemd_user_timer_runs_closed_app_and_catches_up() {
         )
     };
     let service = format!(
-        "[Service]\nType=oneshot\nEnvironment={}\nExecStart={} --scheduled-backup timer-test\nTimeoutStartSec=infinity\nTimeoutStopSec=15s\nKillMode=mixed\nKillSignal=SIGINT\nUMask=0077\n",
+        "[Service]\nType=oneshot\nEnvironment={}\nUnsetEnvironment=XDG_CONFIG_HOME XDG_DATA_HOME\nExecStart={} --scheduled-backup timer-test\nTimeoutStartSec=infinity\nTimeoutStopSec=15s\nKillMode=mixed\nKillSignal=SIGINT\nUMask=0077\n",
         quote(&format!("HOME={}", fixture.home.display())),
         quote(env!("CARGO_BIN_EXE_rbackup"))
     );

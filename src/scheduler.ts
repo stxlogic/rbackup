@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Profile } from "./profiles";
 
 export type Schedule = { enabled: boolean; frequency: "daily" | "weekly"; time: string; weekdays: number[] };
 export type ScheduledRun = { step?: BackupStep | null; stepStarted?: number | null; state: "waiting" | "running" | "success" | "incomplete" | "cancelled" | "failed"; started: number; lastSuccess?: number | null; finished: number | null; code: number | null; message: string };
@@ -7,8 +6,8 @@ export type ScheduleStatus = { available: boolean; reason: string; schedule: Sch
 export const defaultSchedule = (): Schedule => ({ enabled: false, frequency: "daily", time: "03:00", weekdays: [0] });
 
 /** Invoke the typed scheduler boundary; profiles contain metadata and password-file paths only. */
-export function schedulerAction<T = void>(action: "status" | "last_run" | "save" | "sync" | "remove" | "cancel", profileId: string, profile?: Profile, schedule?: Schedule): Promise<T> {
-    return invoke<T>("scheduler_action", { action, profileId, profile: profile ?? null, schedule: schedule ?? null });
+export function schedulerAction<T = void>(action: "status" | "last_run" | "cancel", profileId: string): Promise<T> {
+    return invoke<T>("scheduler_action", { action, profileId });
 }
 
 export type RunSummary = Pick<ScheduleStatus, "lastRun" | "serviceError"> & { enabled: boolean };

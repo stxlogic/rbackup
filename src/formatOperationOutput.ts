@@ -33,6 +33,19 @@ function fields(value: unknown, indent = ""): string {
     return value === null ? "—" : String(value);
 }
 
+export function retentionSummary(output: string) {
+    const groups = parse(output);
+    const fallback = "Retention preview ready. Review the details in Logs.";
+    if (!Array.isArray(groups)) return fallback;
+    let count = 0;
+    for (const group of groups) {
+        if (!group || (group.remove !== null && !Array.isArray(group.remove))) return fallback;
+        count += group.remove?.length ?? 0;
+    }
+    if (!count) return "No snapshots would be removed.";
+    return count === 1 ? "1 snapshot would be removed." : `${count} snapshots would be removed.`;
+}
+
 function parse(text: string): unknown {
     try { return JSON.parse(text); }
     catch { return undefined; }

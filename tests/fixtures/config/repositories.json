@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "repositories": [
+    {
+      "id": "nas",
+      "name": "Local NAS",
+      "location": "/mnt/backups/restic",
+      "passwordFile": "/example/credentials/nas",
+      "managedPassword": false,
+      "noPassword": false,
+      "readOnly": false,
+      "maintenance": {
+        "keepLast": 10,
+        "keepDaily": 7,
+        "keepWeekly": 4,
+        "keepMonthly": 12,
+        "readData": false
+      }
+    },
+    {
+      "id": "remote",
+      "name": "Offsite",
+      "location": "sftp:backup@server:/backups/home",
+      "passwordFile": "/example/credentials/offsite",
+      "managedPassword": false,
+      "noPassword": false,
+      "readOnly": false
+    }
+  ]
+}

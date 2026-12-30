@@ -160,7 +160,7 @@ pub(super) fn save_locked(profile: Profile, schedule: Schedule) -> Result<(), St
     }
     let job = Job {
         calendar_since,
-        profile,
+        profile: (&profile).into(),
         schedule,
         restic_path,
     };
